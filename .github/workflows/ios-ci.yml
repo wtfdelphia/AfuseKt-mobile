@@ -180,8 +180,11 @@ jobs:
 
       # 按平台分别收集：一个平台失败不影响另一平台的产物上传，
       # 最终成败由上方 Verify 步骤判定。
+      # 注意：!cancelled() 保证 Verify 失败（continue-on-error 语义下 job
+      # 继续但标红）时 Collect/Upload 仍会执行，只有整个 job 被取消才跳过。
       - name: Collect iOS ipa
-        if: github.event_name != 'pull_request' && steps.archive-ios.outcome == 'success'
+        if: github.event_name != 'pull_request' && !cancelled() &&
+            steps.archive-ios.outcome == 'success'
         working-directory: ios
         run: |
           set -eu
@@ -193,7 +196,8 @@ jobs:
           (cd dist/iOS && zip -qry ../AfusektSwift-iOS-unsigned.ipa Payload)
 
       - name: Collect tvOS ipa
-        if: github.event_name != 'pull_request' && steps.archive-tvos.outcome == 'success'
+        if: github.event_name != 'pull_request' && !cancelled() &&
+            steps.archive-tvos.outcome == 'success'
         working-directory: ios
         run: |
           set -eu
@@ -205,7 +209,7 @@ jobs:
           (cd dist/tvOS && zip -qry ../AfusektSwift-tvOS-unsigned.ipa Payload)
 
       - name: Upload artifacts
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && !cancelled()
         uses: actions/upload-artifact@v7
         with:
           name: afusekt-swift-unsigned-${{ github.sha }}
