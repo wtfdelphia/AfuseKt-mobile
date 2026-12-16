@@ -51,7 +51,9 @@ struct DetailView: View {
             .padding()
         }
         .navigationTitle(displayedItem.name)
+        #if !os(tvOS)
         .navigationBarTitleDisplayMode(.inline)
+        #endif
         .toolbar {
             if displayedItem.isPlayable {
                 ToolbarItem(placement: .primaryAction) {
