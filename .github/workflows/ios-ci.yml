@@ -7,8 +7,9 @@ name: iOS CI
 #                    archive 两个 target 并打包为未签名 .ipa 上传工件。
 #
 # 稳定性约定：
-#   - runs-on 固定 macos-15，并显式选 Xcode 26.3，避免 macos-latest 换镜像
-#     导致 SDK/编译行为漂移；
+#   - runs-on 优先 macos-26、回落 macos-15（两镜像都自带 Xcode 26.3，
+#     显式 xcode-select 固定；macos-15 单标签池晚间常整点抢不到 runner），
+#     避免 macos-latest 换镜像导致 SDK/编译行为漂移；
 #   - XcodeGen / xcbeautify 用固定版本 release 二进制（不走 brew，不触发更新）；
 #   - 稀疏检出（仅 ios + .github），不拖仓库根目录 ~246MB 的 APK；
 #   - concurrency 仅 PR 取消进行中的 run（push 的结果不被下一次 push 顶掉）；
@@ -44,7 +45,7 @@ env:
 jobs:
   build-and-package:
     name: Build + Package（iOS/tvOS）
-    runs-on: macos-15
+    runs-on: [macos-26, macos-15]
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
