@@ -61,6 +61,15 @@ struct LibraryView: View {
     @State private var showFilterSheet = false
     /// 观看状态过滤（G3 长按菜单「以播放记录展示」：全部 / 仅未看）。
     @State private var unwatchedOnly = false
+    #if os(iOS)
+    /// G7 本地库入口（iOS only——fileImporter 选目录在 iOS 侧；
+    /// tvOS 经 App Group 读扫描结果，入口在 TV 首页）。
+    @State private var showLocalLibrary = false
+    /// G17 共享元素转场（hero）：namespace / 选中条目 / 延迟推送开关。
+    @Namespace private var heroNamespace
+    @State private var heroItem: EmbyItem?
+    @State private var heroNavigate = false
+    #endif
 
     @State private var items: [EmbyItem] = []
     /// 层级下钻路径末端（nil = 库根；Series/Season 点击后入栈）。
@@ -93,6 +102,34 @@ struct LibraryView: View {
                                    yearOptions: yearOptions,
                                    genreOptions: genreOptions)
             }
+            #if os(iOS)
+            .sheet(isPresented: $showLocalLibrary) {
+                LocalLibraryView()
+            }
+            // G17 共享元素转场：hero overlay + 延迟推送详情 + 返回时还原。
+            .overlay { heroOverlay }
+            .background {
+                NavigationLink(isActive: $heroNavigate) {
+                    if let heroItem {
+                        DetailView(item: heroItem)
+                    }
+                } label: {
+                    EmptyView()
+                }
+            }
+            .task(id: heroItem?.id) {
+                guard heroItem != nil else { return }
+                // hero 放大动画（~0.35s）结束后推详情。
+                try? await Task.sleep(nanoseconds: 320_000_000)
+                guard !Task.isCancelled else { return }
+                heroNavigate = true
+            }
+            .onChange(of: heroNavigate) { navigate in
+                guard !navigate else { return }
+                // 详情关闭：hero 淡出还原网格态。
+                withAnimation(.easeOut(duration: 0.25)) { heroItem = nil }
+            }
+            #endif
             .onChange(of: sortOption) { _ in
                 Task { await reload() }
             }
@@ -171,6 +208,17 @@ struct LibraryView: View {
             .accessibilityLabel("刷新")
             .disabled(isLoading)
         }
+        #if os(iOS)
+        // G7「本地」入口：本地库 + NFO（LocalLibraryView）。
+        ToolbarItem(placement: .automatic) {
+            Button {
+                showLocalLibrary = true
+            } label: {
+                Image(systemName: "folder")
+            }
+            .accessibilityLabel("本地库")
+        }
+        #endif
     }
 
     // MARK: 内容
@@ -241,6 +289,21 @@ struct LibraryView: View {
             .buttonStyle(.plain)
             .contextMenu { menu }
         } else {
+            #if os(iOS)
+            // G17 共享元素转场：点按 → hero 放大 → 自动推详情
+            // （isActive 隐藏链接承载 push；tvOS 走常规 NavigationLink）。
+            Button {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    heroItem = item
+                }
+            } label: {
+                posterCell
+                    .opacity(heroItem?.id == item.id ? 0 : 1)
+                    .matchedGeometryEffect(id: item.id, in: heroNamespace)
+            }
+            .buttonStyle(.plain)
+            .contextMenu { menu }
+            #else
             NavigationLink {
                 DetailView(item: item)
             } label: {
@@ -248,8 +311,26 @@ struct LibraryView: View {
             }
             .buttonStyle(.plain)
             .contextMenu { menu }
+            #endif
         }
     }
+
+    #if os(iOS)
+    /// G17 hero overlay：放大海报（matchedGeometryEffect 自网格单元动画而来）。
+    @ViewBuilder
+    private var heroOverlay: some View {
+        if let heroItem {
+            ZStack {
+                Color.black.opacity(0.35)
+                    .ignoresSafeArea()
+                PosterCell(item: heroItem, client: client, posterWidth: 200)
+                    .matchedGeometryEffect(id: heroItem.id, in: heroNamespace)
+                    .padding(24)
+                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 20))
+            }
+        }
+    }
+    #endif
 
     /// 长按菜单项（G3）：标记已看/未看 + 未看过滤。
     @ViewBuilder

@@ -22,6 +22,8 @@ struct HomeView: View {
     @ObservedObject private var watchHistory = WatchHistoryStore.shared
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var contentManager = ContentSourceManager.shared
+    /// G7 本地库（App Group 共享扫描结果；本地库形态数据源）。
+    @ObservedObject private var localLibrary = LocalLibraryService.shared
 
     @State private var carouselItems: [EmbyItem] = []
     @State private var resumeItems: [EmbyItem] = []
@@ -40,6 +42,18 @@ struct HomeView: View {
     private var client: EmbyClient? { appState.makeClient() }
 
     var body: some View {
+        // G17 主题视频背景（settings.themeVideoURL；空 = 无背景，静态深色）。
+        ZStack {
+            if !settings.themeVideoURL.isEmpty {
+                ThemeVideoBackground(urlString: settings.themeVideoURL)
+                    .opacity(0.3)
+                    .ignoresSafeArea()
+            }
+            navigationContent
+        }
+    }
+
+    private var navigationContent: some View {
         NavigationView {
             content
                 .navigationTitle("首页")
@@ -49,6 +63,8 @@ struct HomeView: View {
                         adoptLegacyWatchRecords()
                         await reload()
                     }
+                    // G7：本地库书签恢复扫描（有书签且结果为空时）。
+                    localLibrary.restoreIfNeeded()
                 }
         }
         .navigationViewStyle(.stack)
@@ -319,28 +335,37 @@ struct HomeView: View {
         }
     }
 
-    /// G8 本地库首页（退化实现，PLAN batch2 允许）：本地播放记录网格展示；
-    /// G7 本地库 + NFO 落地后此处替换为本地文件浏览。
+    /// G7：本地库首页——切换到 LocalLibraryService 扫描产物
+    /// （替换 batch2 的播放记录退化实现）；未配置时引导进 LocalLibraryView。
     private var localLibraryHome: some View {
-        let records = watchHistory.records(forServerID: currentServerIDString)
-        return VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: "播放记录")
-            if records.isEmpty {
-                EmptyStateView(title: "暂无播放记录",
-                               message: "用内建播放器观看后，这里会按最近观看时间展示。",
-                               systemImage: "clock")
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "本地库")
+            if localLibrary.isScanning {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("已扫描 \(localLibrary.scannedCount) / \(localLibrary.totalCount) 项")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal)
+            } else if localLibrary.items.isEmpty {
+                EmptyStateView(title: localLibrary.rootPath == nil ? "未配置本地库" : "没有媒体文件",
+                               message: "选择媒体文件夹扫描后可在此浏览（结果与 TV 共享）。",
+                               systemImage: "folder")
+                NavigationLink {
+                    LocalLibraryView()
+                } label: {
+                    Label("打开本地库", systemImage: "folder.badge.plus")
+                }
+                .buttonStyle(.borderedProminent)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 12)],
-                          spacing: 12) {
-                    ForEach(records) { record in
-                        let item = EmbyItem(id: record.itemID,
-                                            name: record.itemName,
-                                            type: record.type ?? "Movie",
-                                            productionYear: record.productionYear)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 14)],
+                          spacing: 16) {
+                    ForEach(localLibrary.items) { item in
                         NavigationLink {
-                            DetailView(item: item)
+                            PlayerView(item: item.embyItem, directStreamURL: item.fileURL)
                         } label: {
-                            PosterCell(item: item, client: client, posterWidth: 100)
+                            LocalMediaCard(item: item)
                         }
                         .buttonStyle(.plain)
                     }

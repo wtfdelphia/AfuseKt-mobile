@@ -1,5 +1,8 @@
 import Foundation
 import Combine
+#if os(iOS)
+import UIKit
+#endif
 
 // MARK: - ASS 覆盖模式（设置对齐：字幕）
 
@@ -149,6 +152,9 @@ final class AppSettings: ObservableObject {
         static let launchTab = "afusekt.settings.launchTab"
         // batch2 G6 —— 云同步
         static let lastCloudSync = "afusekt.settings.lastCloudSync"
+        // batch3 G17 —— 应用图标 / 主题视频
+        static let appIconName = "afusekt.settings.appIconName"
+        static let themeVideoURL = "afusekt.settings.themeVideoURL"
     }
 
     /// 片头片尾跳过（PRO 功能之一，默认开）。
@@ -243,6 +249,28 @@ final class AppSettings: ObservableObject {
                 defaults.removeObject(forKey: Keys.lastCloudSync)
             }
         }
+    }
+
+    /// 应用图标（G17）："" = 默认；"AppIconDark" / "AppIconGold" = 备选图标
+    /// （Resources/ 下 PNG + Info.plist CFBundleAlternateIcons；tvOS 无切换 API，落空）。
+    @Published var appIconName: String {
+        didSet {
+            defaults.set(appIconName, forKey: Keys.appIconName)
+            Self.applyIcon(appIconName)
+        }
+    }
+
+    /// 主题视频 URL（G17；iOS 首页背景循环静音视频，空 = 无背景）。
+    @Published var themeVideoURL: String {
+        didSet { defaults.set(themeVideoURL, forKey: Keys.themeVideoURL) }
+    }
+
+    /// 切换应用图标（G17；iOS only——setAlternateIconName 失败静默，
+    /// 如图标名未注册回退默认）。
+    static func applyIcon(_ name: String) {
+        #if os(iOS)
+        UIApplication.shared.setAlternateIconName(name.isEmpty ? nil : name) { _ in }
+        #endif
     }
 
     // MARK: 字幕（Phase B）
@@ -446,6 +474,9 @@ final class AppSettings: ObservableObject {
             .filter { !$0.isEmpty }
         self.launchTab = Self.string(Keys.launchTab, in: suite) ?? "home"
         self.lastCloudSync = suite.object(forKey: Keys.lastCloudSync) as? Date
+        // G17：图标 / 主题视频（只落键，不主动切图标——启动时系统已按上次注册名显示）。
+        self.appIconName = Self.string(Keys.appIconName, in: suite) ?? ""
+        self.themeVideoURL = Self.string(Keys.themeVideoURL, in: suite) ?? ""
 
         self.subtitleSize = Self.double(Keys.subtitleSize, in: suite, fallback: 1.0)
         self.subtitleDelay = Self.double(Keys.subtitleDelay, in: suite, fallback: 0)

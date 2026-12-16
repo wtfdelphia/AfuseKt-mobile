@@ -35,6 +35,9 @@ targets:
     sources:
       - path: Sources/Shared
       - path: Sources/iOS
+      # batch3 G17：应用图标 PNG（AppIcon / AppIconDark / AppIconGold，
+      # 配合 Info.plist CFBundleAlternateIcons 切换）。
+      - path: Resources
     entitlements:
       path: Entitlements/AfusektSwift-iOS.entitlements
     info:
@@ -53,6 +56,21 @@ targets:
           - _afusekt-send._tcp
         UIBackgroundModes:
           - audio
+        # batch3 G17：备选应用图标（setAlternateIconName 切换；设置「外观」节入口）。
+        CFBundleIcons:
+          CFBundlePrimaryIcon:
+            CFBundleIconName: AppIcon
+            CFBundleIconFiles:
+              - AppIcon
+          CFBundleAlternateIcons:
+            AppIconDark:
+              CFBundleIconName: AppIconDark
+              CFBundleIconFiles:
+                - AppIconDark
+            AppIconGold:
+              CFBundleIconName: AppIconGold
+              CFBundleIconFiles:
+                - AppIconGold
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.attempt.afusekt.ios

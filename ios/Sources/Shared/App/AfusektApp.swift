@@ -20,6 +20,10 @@ struct AfusektApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(appState)
+                // G17 开屏动画：主题色 logo 渐显 + 淡出（0.9s 自动消失）。
+                .overlay {
+                    SplashScreenOverlay()
+                }
         }
     }
 }

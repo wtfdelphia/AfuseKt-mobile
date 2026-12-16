@@ -52,8 +52,30 @@ final class SendToTVReceiver: ObservableObject {
         URLSession.shared.dataTask(with: url) { data, _, _ in
             guard let data, let list = SendToTVService.decode(data) else { return }
             Task { @MainActor [weak self] in
-                self?.received = list.items
+                guard let self else { return }
+                self.received = list.items
+                // G10：控制载荷（栏目 / 字体 / 线路）幂等应用。
+                if let control = list.control {
+                    self.applyControl(control)
+                }
             }
         }.resume()
+    }
+
+    private func applyControl(_ control: TVControlPayload) {
+        switch control.kind {
+        case .sections:
+            if let keys = control.visibleSections {
+                TVSectionStore.shared.apply(keys)
+            }
+        case .font:
+            if let name = control.fontName,
+               let fontURL = control.fontURL,
+               let url = URL(string: fontURL) {
+                TVFontStore.shared.install(name: name, url: url)
+            }
+        case .lines:
+            TVLineSync.apply(lines: control.lines ?? [])
+        }
     }
 }

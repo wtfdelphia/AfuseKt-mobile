@@ -24,6 +24,12 @@ private struct TVLibraryScreen: View {
     @ObservedObject private var bridge = EmbyLANWriteBridge.shared
     /// 发送到 TV 接收端（G4：发现手机 NWListener 后拉取载荷）。
     @ObservedObject private var sendReceiver = SendToTVReceiver.shared
+    /// G10：TV 栏目配置（iPhone 端配置，App Group 直读 + 通道下发）。
+    @ObservedObject private var sectionStore = TVSectionStore.shared
+    /// G7/G10：本地库分节（App Group 共享扫描结果，只读展示）。
+    @ObservedObject private var localLibrary = LocalLibraryService.shared
+    /// G10：字幕字体清单（TV 端下载成功后计数展示）。
+    @ObservedObject private var fontStore = TVFontStore.shared
     @StateObject private var appState = AppState()
 
     @State private var items: [EmbyItem] = []
@@ -40,19 +46,43 @@ private struct TVLibraryScreen: View {
                 VStack(alignment: .leading, spacing: 20) {
                     headerRow
                     // 「来自手机」横排（G4：接收即显示，点按进详情）。
-                    if !sendReceiver.received.isEmpty {
+                    if sectionStore.isVisible("phone"), !sendReceiver.received.isEmpty {
                         sentFromPhoneRow
                     }
-                    libraryGrid
+                    // G10：本地库分节（栏目可见且有扫描结果时）。
+                    if sectionStore.isVisible("local"), !localLibrary.items.isEmpty {
+                        localLibrarySection
+                    }
+                    if sectionStore.isVisible("library") {
+                        libraryGrid
+                    }
                 }
                 .padding(.horizontal, 40)
                 .padding(.vertical, 24)
             }
         }
         .navigationTitle("Afusekt TV")
+        .tint(ThemeStore.shared.accent)
         .task {
             SendToTVReceiver.shared.start()
             await loadLibrary()
+        }
+    }
+
+    /// G10 本地库分节：App Group 共享扫描结果，点按直链播放
+    /// （filePath 为同设备容器路径；跨设备仅展示——LocalLibraryService 注释）。
+    private var localLibrarySection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "本地库")
+            LazyVGrid(columns: columns, spacing: 16) {
+                ForEach(localLibrary.items) { item in
+                    NavigationLink {
+                        TVPlayerWrapper(item: item)
+                    } label: {
+                        TVLocalCell(item: item)
+                    }
+                }
+            }
         }
     }
 
@@ -75,6 +105,12 @@ private struct TVLibraryScreen: View {
             if let config = bridge.serverConfig {
                 Text("· \(config.name)")
                     .font(.title3)
+                    .foregroundStyle(.secondary)
+            }
+            // G10：字体清单指示（TVFontStore 下载成功后计数）。
+            if !fontStore.fonts.isEmpty {
+                Text("· \(fontStore.fonts.count) 个字幕字体")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -158,6 +194,52 @@ private struct TVDetailWrapper: View {
     var body: some View {
         DetailView(item: item)
             .environmentObject(appState)
+    }
+}
+
+/// G10 本地库播放包装：注入 AppState（PlayerView 的 @EnvironmentObject 依赖）。
+private struct TVPlayerWrapper: View {
+    let item: LocalMediaItem
+    @StateObject private var appState = AppState()
+
+    var body: some View {
+        PlayerView(item: item.embyItem, directStreamURL: item.fileURL)
+            .environmentObject(appState)
+    }
+}
+
+/// G10 本地库单元：占位海报 + 名称/年份/NFO 徽标（无海报资源，占位即取舍）。
+private struct TVLocalCell: View {
+    let item: LocalMediaItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color.gray.opacity(0.25))
+                Image(systemName: "film")
+                    .font(.largeTitle)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: 150, height: 225)
+            Text(item.name)
+                .font(.subheadline)
+                .lineLimit(1)
+            HStack(spacing: 6) {
+                if let year = item.year {
+                    Text(String(year))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if item.hasNFO {
+                    Text("NFO")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(.thinMaterial, in: Capsule())
+                }
+            }
+        }
     }
 }
 

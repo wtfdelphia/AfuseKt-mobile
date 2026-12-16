@@ -112,8 +112,9 @@ open AfusektSwift.xcodeproj
 
 工程与工具链约定：
 
-- `runs-on: macos-15` + 显式选择 **Xcode 26.3**，避免 `macos-latest` 换镜像
-  导致 SDK/编译行为漂移；
+- `runs-on: [macos-26, macos-15]` 双标签 + 显式选择 **Xcode 26.3**
+ （两镜像均自带），避免 `macos-latest` 换镜像导致 SDK/编译行为漂移；
+  晚间 macos-15 单标签池常整点抢不到 runner，双池提高命中率；
 - XcodeGen（2.49.1）/ xcbeautify（3.2.1）从各自 GitHub Releases 下载固定
   版本二进制并做 **sha256 校验**，不走 brew；工具解压在 `$RUNNER_TEMP`，
   不污染仓库工作区；

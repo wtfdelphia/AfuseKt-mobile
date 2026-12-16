@@ -17,6 +17,198 @@ struct SendPayload: Codable, Identifiable, Equatable {
 /// 载荷容器（HTTP 端点 JSON：{items:[…]}）。
 struct SendPayloadList: Codable {
     var items: [SendPayload]
+    /// G10：最近一次控制载荷（栏目 / 字体 / 线路）——TV 端拉取后幂等应用；
+    /// 无控制载荷时缺省（旧 JSON 解码兼容）。
+    var control: TVControlPayload? = nil
+}
+
+// MARK: - G10 TV 控制通道（栏目 / 字体 / 线路）
+
+/// 控制载荷种类。
+enum TVControlKind: String, Codable {
+    /// TV 首页栏目显隐（visibleSections）。
+    case sections
+    /// 字幕字体下发（fontName + fontURL，TV 端下载存 App Group）。
+    case font
+    /// 线路同步（Pro；serverName + lines，TV 端替换当前服务器线路）。
+    case lines
+}
+
+/// TV 控制载荷：经 G4 通道（NWListener + payload.json）下发，
+/// 与条目队列共用同一 HTTP 端点（SendPayloadList.control）。
+struct TVControlPayload: Codable {
+    var kind: TVControlKind
+    /// sections：可见栏目 key 列表（顺序即展示顺序）。
+    var visibleSections: [String]?
+    /// font：字体名称 + 下载地址。
+    var fontName: String?
+    var fontURL: String?
+    /// lines：发送端当前服务器名与线路列表。
+    var serverName: String?
+    var lines: [ServerLine]?
+}
+
+// MARK: - G10 TV 栏目配置
+
+/// TV 首页栏目配置：key ↔ 显隐。App Group 持久化（同设备 iPhone→TV 直读）
+/// + G4 通道下发（跨设备）。strings.xml: tmdb_send_to_tv_success
+/// 「已发送 %1$d 个自定义栏目到 TV」语义。
+final class TVSectionStore: ObservableObject {
+    static let shared = TVSectionStore()
+
+    /// 栏目注册项（顺序 = 展示顺序）。
+    struct Section: Identifiable {
+        var key: String
+        var title: String
+        var systemImage: String
+        var id: String { key }
+    }
+
+    /// 可配置栏目：来自手机 / 本地库 / 媒体库。
+    static let registry: [Section] = [
+        Section(key: "phone", title: "来自手机", systemImage: "iphone"),
+        Section(key: "local", title: "本地库", systemImage: "folder"),
+        Section(key: "library", title: "媒体库", systemImage: "film.stack"),
+    ]
+
+    private let defaults: UserDefaults
+    private static let storageKey = "afusekt.tv.sections"
+
+    /// 可见栏目 key（默认全显；顺序 = registry 顺序）。
+    @Published private(set) var visibleKeys: [String]
+
+    init(defaults: UserDefaults? = nil) {
+        let store = defaults ?? UserDefaults(suiteName: EmbyLANWriteBridge.appGroupID) ?? .standard
+        self.defaults = store
+        if let data = store.data(forKey: Self.storageKey),
+           let decoded = try? JSONDecoder().decode([String].self, from: data) {
+            self.visibleKeys = decoded
+        } else {
+            self.visibleKeys = Self.registry.map { $0.key }
+        }
+    }
+
+    func isVisible(_ key: String) -> Bool {
+        visibleKeys.contains(key)
+    }
+
+    func setVisible(_ key: String, _ visible: Bool) {
+        var keys = visibleKeys
+        if visible {
+            if !keys.contains(key),
+               let index = Self.registry.firstIndex(where: { $0.key == key }) {
+                keys.insert(key, at: min(index, keys.count))
+            }
+        } else {
+            keys.removeAll { $0 == key }
+        }
+        visibleKeys = keys
+        persist()
+    }
+
+    /// 应用通道下发的栏目列表（跨设备；非法 key 过滤）。
+    func apply(_ keys: [String]) {
+        let allowed = Set(Self.registry.map { $0.key })
+        visibleKeys = keys.filter { allowed.contains($0) }
+        persist()
+    }
+
+    private func persist() {
+        if let data = try? JSONEncoder().encode(visibleKeys) {
+            defaults.set(data, forKey: Self.storageKey)
+        }
+    }
+}
+
+// MARK: - G10 TV 字幕字体存储
+
+/// TV 端字幕字体存储：收到字体 URL → 下载存 App Group 容器 fonts/，
+/// JSON 清单持久化。「字幕字体列表可用」的接入点：PlayerView 字幕设置
+/// 处按 fileURL(for:) 取字体（当前仅存储 + 列表展示，接入点注释）。
+final class TVFontStore: ObservableObject {
+    static let shared = TVFontStore()
+
+    struct FontRef: Codable, Identifiable, Equatable {
+        var name: String
+        var fileName: String
+        var id: String { fileName }
+    }
+
+    private let defaults: UserDefaults
+    private static let storageKey = "afusekt.tv.fonts"
+
+    @Published private(set) var fonts: [FontRef] = []
+    @Published private(set) var installingName: String?
+    @Published private(set) var lastErrorMessage: String?
+
+    init(defaults: UserDefaults? = nil) {
+        let store = defaults ?? UserDefaults(suiteName: EmbyLANWriteBridge.appGroupID) ?? .standard
+        self.defaults = store
+        if let data = store.data(forKey: Self.storageKey),
+           let decoded = try? JSONDecoder().decode([FontRef].self, from: data) {
+            self.fonts = decoded
+        }
+    }
+
+    /// 下载并保存字体（App Group 容器 fonts/；无容器时退临时目录）。
+    func install(name: String, url: URL) {
+        installingName = name
+        lastErrorMessage = nil
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, error in
+            guard let self else { return }
+            Task { @MainActor in
+                self.installingName = nil
+                guard let data, error == nil else {
+                    self.lastErrorMessage = "字体下载失败：\((error ?? EmbyError.transport("空响应")).localizedDescription)"
+                    return
+                }
+                let container = FileManager.default
+                    .containerURL(forSecurityApplicationGroupIdentifier: EmbyLANWriteBridge.appGroupID)
+                    ?? FileManager.default.temporaryDirectory
+                let directory = container.appendingPathComponent("fonts", isDirectory: true)
+                try? FileManager.default.createDirectory(at: directory,
+                                                         withIntermediateDirectories: true)
+                let safeName = name.replacingOccurrences(of: "/", with: "_")
+                let fileExtension = url.pathExtension.isEmpty ? "ttf" : url.pathExtension
+                let fileName = "\(safeName).\(fileExtension)"
+                do {
+                    try data.write(to: directory.appendingPathComponent(fileName))
+                } catch {
+                    self.lastErrorMessage = "字体保存失败：\(error.localizedDescription)"
+                    return
+                }
+                var updated = self.fonts.filter { $0.fileName != fileName }
+                updated.append(FontRef(name: name, fileName: fileName))
+                self.fonts = updated
+                if let encoded = try? JSONEncoder().encode(updated) {
+                    self.defaults.set(encoded, forKey: Self.storageKey)
+                }
+            }
+        }.resume()
+    }
+
+    /// 字体文件 URL（无则 nil）。
+    func fileURL(for ref: FontRef) -> URL? {
+        let container = FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: EmbyLANWriteBridge.appGroupID)
+            ?? FileManager.default.temporaryDirectory
+        let url = container.appendingPathComponent("fonts").appendingPathComponent(ref.fileName)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+}
+
+// MARK: - G10 线路同步（TV 端应用）
+
+/// 线路同步应用（TV 端）：用发送端线路替换 TV 当前服务器配置的线路，
+/// 局域网优先线路存在时同步设为当前线路；无服务器配置时忽略。
+enum TVLineSync {
+    static func apply(lines: [ServerLine]) {
+        guard !lines.isEmpty,
+              var config = EmbyLANWriteBridge.shared.loadServerConfig() else { return }
+        config.lines = lines
+        config.currentLineID = lines.first(where: { $0.lanPriority })?.id
+        EmbyLANWriteBridge.shared.saveServerConfig(config)
+    }
 }
 
 /// 通道常量与编解码。
@@ -60,6 +252,8 @@ final class SendToTVHost: ObservableObject {
     /// listener 是否就绪（false → 调用方走兜底）。
     @Published private(set) var isListening = false
     @Published private(set) var pendingCount = 0
+    /// G10：最近一次控制载荷（随 payload.json 一并下发）。
+    @Published private(set) var lastControl: TVControlPayload?
 
     private var listener: NWListener?
     private var queue: [SendPayload] = []
@@ -105,6 +299,14 @@ final class SendToTVHost: ObservableObject {
         return true
     }
 
+    /// G10：下发控制载荷（栏目 / 字体 / 线路）；返回 listener 是否就绪。
+    /// 控制载荷存 lastControl——TV 端下次拉取即应用（幂等）。
+    func sendControl(_ payload: TVControlPayload) -> Bool {
+        start()
+        lastControl = payload
+        return listener != nil
+    }
+
     /// TXT 记录带 pending 数（tvOS/系统侧可见）。
     private func updateTXTRecord() {
         listener?.service?.txtRecord = ["pending": "\(queue.count)"]
@@ -124,7 +326,8 @@ final class SendToTVHost: ObservableObject {
     }
 
     private func respond(_ connection: NWConnection) {
-        let body = SendToTVService.encode(SendPayloadList(items: queue)) ?? Data("[]".utf8)
+        let body = SendToTVService.encode(SendPayloadList(items: queue,
+                                                          control: lastControl)) ?? Data("[]".utf8)
         let header = "HTTP/1.1 200 OK\r\n"
             + "Content-Type: application/json\r\n"
             + "Content-Length: \(body.count)\r\n"

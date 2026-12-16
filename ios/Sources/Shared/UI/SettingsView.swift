@@ -27,6 +27,12 @@ struct SettingsView: View {
     @State private var cloudMessage: String?
     @State private var showCloudDeleteConfirm = false
 
+    // batch3 G10 —— TV 增强
+    @ObservedObject private var tvSectionStore = TVSectionStore.shared
+    @State private var tvFontName = ""
+    @State private var tvFontURL = ""
+    @State private var tvMessage: String?
+
     private var entitlements: EntitlementStore { appState.entitlements }
 
     /// 默认倍速候选（与播放器 PlayerView.playbackRates 对齐）。
@@ -58,6 +64,10 @@ struct SettingsView: View {
                 tmdbSection
                 traktSection
                 serverSection
+                #if os(iOS)
+                // G10 TV 增强节：栏目/字体/线路（经 G4 通道下发）。
+                tvSection
+                #endif
                 aboutSection
             }
             .navigationTitle("设置")
@@ -376,6 +386,98 @@ struct SettingsView: View {
             Text("首页与设置恒显；「启动首页」决定杀进程重进后的首屏落点。")
         }
     }
+    // MARK: TV 增强（batch3 G10，iOS only）
+
+    /// G10：TV 栏目显隐（App Group 同设备直读 + G4 通道跨设备下发）、
+    /// 字幕字体 URL 下发（TV 端下载存 App Group）、线路同步（Pro）。
+    /// 原版「TV 显示二维码 → 手机扫码输入」简化为手机端直填下发
+    /// （NWListener 单通道已够，注释即取舍）。
+    private var tvSection: some View {
+        Section("TV 增强") {
+            ForEach(TVSectionStore.registry) { section in
+                Toggle(isOn: Binding(
+                    get: { tvSectionStore.isVisible(section.key) },
+                    set: { tvSectionStore.setVisible(section.key, $0) })) {
+                    Label(section.title, systemImage: section.systemImage)
+                }
+            }
+            Button {
+                sendSectionsToTV()
+            } label: {
+                Text("发送栏目到 TV")
+            }
+            TextField("字体名称", text: $tvFontName)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            TextField("字体 URL（ttf / otf）", text: $tvFontURL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+            Button {
+                sendFontToTV()
+            } label: {
+                Text("发送字体到 TV")
+            }
+            .disabled(tvFontName.trimmingCharacters(in: .whitespaces).isEmpty
+                      || tvFontURL.trimmingCharacters(in: .whitespaces).isEmpty)
+            Button {
+                syncLinesToTV()
+            } label: {
+                HStack {
+                    if !entitlements.isPro {
+                        Image(systemName: "lock.fill")
+                    }
+                    Text("同步线路到 TV")
+                }
+            }
+            if let tvMessage {
+                Text(tvMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } footer: {
+            Text("栏目/字体/线路经 G4 局域网通道下发，TV 首页即时生效；字体由 TV 端下载存 App Group（字幕字体列表接入点见 TVFontStore 注释）；多端线路同步需要 Pro 会员。")
+        }
+    }
+
+    private func sendSectionsToTV() {
+        let payload = TVControlPayload(kind: .sections,
+                                       visibleSections: tvSectionStore.visibleKeys)
+        if SendToTVHost.shared.sendControl(payload) {
+            // strings.xml: tmdb_send_to_tv_success。
+            tvMessage = String(format: "已发送 %d 个自定义栏目到 TV",
+                               tvSectionStore.visibleKeys.count)
+        } else {
+            // strings.xml: tmdb_send_to_tv_failed。
+            tvMessage = "发送失败。请确认手机和 TV 在同一局域网，并重新打开 TV 的导入二维码。"
+        }
+    }
+
+    private func sendFontToTV() {
+        let payload = TVControlPayload(kind: .font,
+                                       fontName: tvFontName.trimmingCharacters(in: .whitespaces),
+                                       fontURL: tvFontURL.trimmingCharacters(in: .whitespaces))
+        if SendToTVHost.shared.sendControl(payload) {
+            tvMessage = "字体已发送，TV 端将自动下载"
+        } else {
+            tvMessage = "发送失败。请确认手机和 TV 在同一局域网。"
+        }
+    }
+
+    private func syncLinesToTV() {
+        guard let config = appState.serverConfig else {
+            tvMessage = "未配置服务器"
+            return
+        }
+        let payload = TVControlPayload(kind: .lines,
+                                       serverName: config.name,
+                                       lines: config.lines)
+        if SendToTVHost.shared.sendControl(payload) {
+            tvMessage = "线路已发送到 TV（\(config.lines.count) 条）"
+        } else {
+            tvMessage = "发送失败。请确认手机和 TV 在同一局域网。"
+        }
+    }
     #endif
 
     // MARK: 字幕
@@ -454,8 +556,21 @@ struct SettingsView: View {
                 }
             }
             Toggle("玻璃 UI", isOn: $appSettings.glassUIEnabled)
+            #if os(iOS)
+            // G17 应用图标切换（setAlternateIconName；Resources/ PNG + CFBundleAlternateIcons）。
+            Picker("应用图标", selection: $appSettings.appIconName) {
+                Text("默认").tag("")
+                Text("深色").tag("AppIconDark")
+                Text("金色").tag("AppIconGold")
+            }
+            // G17 主题视频（iOS 首页背景循环静音视频；空 = 无背景）。
+            TextField("主题视频 URL（可留空）", text: $appSettings.themeVideoURL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+            #endif
         } footer: {
-            Text("深色优先配色跟随系统；玻璃 UI 关闭后毛玻璃容器降级为半透明纯色。")
+            Text("深色优先配色跟随系统；玻璃 UI 关闭后毛玻璃容器降级为半透明纯色；主题视频为首页背景（加载失败自动退化为静态背景）。")
         }
     }
 
