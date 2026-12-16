@@ -60,7 +60,17 @@ struct PlayerView: View {
             .onReceive(reportTicker) { _ in reportProgress(detail: "定时上报") }
     }
 
+    @ViewBuilder
     private var trackMenu: some View {
+        if #available(tvOS 17, *) {
+            menuContent
+        } else {
+            // tvOS 16 无 SwiftUI Menu：降级为循环切换按钮。
+            legacyTrackMenu
+        }
+    }
+
+    private var menuContent: some View {
         Menu {
             Section("音轨") {
                 ForEach(audioTracks) { track in
@@ -109,6 +119,46 @@ struct PlayerView: View {
                 .padding(8)
                 .background(.thinMaterial, in: Circle())
         }
+    }
+
+    /// tvOS 16 降级：按钮直接循环切换当前音轨/字幕。
+    private var legacyTrackMenu: some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            Button {
+                cycle(audioTracks, selected: $selectedAudioTrackID)
+            } label: {
+                Label(trackLabel(audioTracks, selectedAudioTrackID), systemImage: "waveform")
+            }
+            Button {
+                cycle(subtitleTracks, selected: $selectedSubtitleTrackID)
+            } label: {
+                Label(trackLabel(subtitleTracks, selectedSubtitleTrackID), systemImage: "captions.bubble")
+            }
+            if flags.introSkip {
+                Button(action: skipIntro) {
+                    Label("跳过片头", systemImage: "forward.fill")
+                }
+                Button {
+                    reportProgress(detail: "手动上报")
+                } label: {
+                    Label("上报进度", systemImage: "clock.arrow.circlepath")
+                }
+            }
+        }
+        .font(.footnote)
+        .labelStyle(.titleOnly)
+        .padding(10)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func trackLabel(_ tracks: [MediaTrack], _ selectedID: String) -> String {
+        tracks.first(where: { $0.id == selectedID })?.label ?? "自动"
+    }
+
+    private func cycle(_ tracks: [MediaTrack], selected: Binding<String>) {
+        guard !tracks.isEmpty else { return }
+        let current = tracks.firstIndex(where: { $0.id == selected.wrappedValue }) ?? -1
+        selected.wrappedValue = tracks[(current + 1) % tracks.count].id
     }
 
     // MARK: 播放控制
