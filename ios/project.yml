@@ -1,0 +1,79 @@
+# AfusektSwift — XcodeGen 工程描述
+# 用法：brew install xcodegen && cd ios && xcodegen generate && open AfusektSwift.xcodeproj
+name: AfusektSwift
+options:
+  minimumXcodeGenVersion: "2.35.0"
+  bundleIdPrefix: com.attempt
+  deploymentTarget:
+    iOS: "16.0"
+    tvOS: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    CODE_SIGN_STYLE: Automatic
+    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "1.0.0"
+    GENERATE_INFOPLIST_FILE: NO
+    ENABLE_PREVIEWS: YES
+
+targets:
+  AfusektSwift-iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    entitlements:
+      path: Entitlements/AfusektSwift-iOS.entitlements
+    info:
+      path: Info/ios-Info.plist
+      properties:
+        CFBundleDisplayName: Afusekt
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.attempt.afusekt.ios
+        INFOPLIST_FILE: Info/ios-Info.plist
+        TARGETED_DEVICE_FAMILY: "1,2"
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+
+  AfusektSwift-tvOS:
+    type: application
+    platform: tvOS
+    sources:
+      - path: Sources
+    entitlements:
+      path: Entitlements/AfusektSwift-tvOS.entitlements
+    info:
+      path: Info/tvos-Info.plist
+      properties:
+        CFBundleDisplayName: Afusekt TV
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        TVPreferredPeakBrightness: 0.8
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.attempt.afusekt.tvos
+        INFOPLIST_FILE: Info/tvos-Info.plist
+        TARGETED_DEVICE_FAMILY: "3"
+        TVOS_DEPLOYMENT_TARGET: "16.0"
+
+# 显式 scheme，供本地 Xcode 与 GitHub Actions（.github/workflows/ios-ci.yml）使用
+schemes:
+  AfusektSwift-iOS:
+    build:
+      targets:
+        AfusektSwift-iOS: all
+    run:
+      config: Debug
+  AfusektSwift-tvOS:
+    build:
+      targets:
+        AfusektSwift-tvOS: all
+    run:
+      config: Debug

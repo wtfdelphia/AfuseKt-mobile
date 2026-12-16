@@ -1,0 +1,115 @@
+name: iOS CI
+
+# 所有二进制构建都在 GitHub Actions（macOS runner）完成：
+#   build   —— XcodeGen 生成工程 + xcodebuild 编译 iOS/tvOS 两个 target（模拟器、免签名），做编译验证
+#   package —— archive 两个 target 并打包为未签名 zip（Payload/*.app），作为 CI 产物上传
+# 本地只需源码；.xcodeproj / Info.plist / 构建产物均由 CI 生成。
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build iOS + tvOS（编译验证）
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build iOS target
+        working-directory: ios
+        run: |
+          xcodebuild build \
+            -project AfusektSwift.xcodeproj \
+            -scheme AfusektSwift-iOS \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY=
+
+      - name: Build tvOS target
+        working-directory: ios
+        run: |
+          xcodebuild build \
+            -project AfusektSwift.xcodeproj \
+            -scheme AfusektSwift-tvOS \
+            -configuration Debug \
+            -destination 'generic/platform=tvOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY=
+
+  package:
+    name: Package 未签名二进制产物
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Archive iOS (unsigned)
+        working-directory: ios
+        run: |
+          xcodebuild archive \
+            -project AfusektSwift.xcodeproj \
+            -scheme AfusektSwift-iOS \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/AfusektSwift-iOS.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=
+
+      - name: Archive tvOS (unsigned)
+        working-directory: ios
+        run: |
+          xcodebuild archive \
+            -project AfusektSwift.xcodeproj \
+            -scheme AfusektSwift-tvOS \
+            -configuration Release \
+            -destination 'generic/platform=tvOS' \
+            -archivePath build/AfusektSwift-tvOS.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=
+
+      - name: Collect .app into unsigned zips
+        working-directory: ios
+        run: |
+          set -eu
+          mkdir -p dist
+          for t in iOS tvOS; do
+            app="$(find "build/AfusektSwift-$t.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' | head -1)"
+            test -n "$app"
+            rm -rf "dist/Payload-$t"
+            mkdir -p "dist/Payload-$t"
+            cp -R "$app" "dist/Payload-$t/"
+            (cd dist && zip -qry "AfusektSwift-$t-unsigned.zip" "Payload-$t")
+          done
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: afusekt-swift-unsigned-${{ github.sha }}
+          path: ios/dist/*.zip
+          if-no-files-found: error

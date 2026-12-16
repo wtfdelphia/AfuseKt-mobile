@@ -1,0 +1,15 @@
+# ── 逆向工具链与产物（仅本地，不入库）──
+tools/
+jadx-out/
+jadx-out-tv/
+apktool-out/
+.local/
+.config/
+.cache/
+*.log
+
+# TV 版样本 APK 119 MB，超过 GitHub 单文件 100 MB 上限，不入库
+# （需要时从 https://github.com/AttemptD/AfuseKtV-release/releases/download/AfuseKtV-4.0.1.2/AfusektV-armRelease_4.0.1.2.apk 下载）
+AfusektV-armRelease_4.0.1.2.apk
+
+.DS_Store
