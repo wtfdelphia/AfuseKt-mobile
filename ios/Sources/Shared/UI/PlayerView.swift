@@ -70,6 +70,9 @@ struct PlayerView: View {
         }
     }
 
+    // Menu 需要 tvOS 17：属性本体也要标 @available，
+    // 否则属性体仍按部署目标（tvOS 16）检查而报错。
+    @available(tvOS 17, *)
     private var menuContent: some View {
         Menu {
             Section("音轨") {
