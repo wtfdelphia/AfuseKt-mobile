@@ -67,8 +67,9 @@ jobs:
             "https://github.com/cpisciotta/xcbeautify/releases/download/${XCBEAUTIFY_VERSION}/xcbeautify-${XCBEAUTIFY_VERSION}-universal-apple-macosx.zip"
           unzip -q xcbeautify.zip -d tools-dist/xcbeautify
           echo "$PWD/tools-dist/xcbeautify/release" >> "$GITHUB_PATH"
-          xcodegen version
-          xcbeautify --version
+          # 注意：$GITHUB_PATH 只对后续步骤生效，本步骤内用全路径自检
+          "$PWD/tools-dist/xcodegen/bin/xcodegen" version
+          "$PWD/tools-dist/xcbeautify/release/xcbeautify" --version
 
       - name: Generate Xcode project
         working-directory: ios
