@@ -230,7 +230,7 @@ final class EmbyClient {
                 ],
                 as: EmbyBaseItemPage<EmbyItem>.self)
             return page.items
-        } catch let EmbyError.http(let status, _) where status == 404 {
+        } catch EmbyError.http(let status, _) where status == 404 {
             return try await fetchResumeFallback(limit: limit)
         }
     }
