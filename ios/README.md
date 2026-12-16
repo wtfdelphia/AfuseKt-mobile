@@ -105,15 +105,18 @@ open AfusektSwift.xcodeproj
   archive 两个 target（免签名），按 IPA 规范打包：
   `AfusektSwift-iOS-unsigned.ipa` / `AfusektSwift-tvOS-unsigned.ipa`
   （顶层 `Payload/*.app`，AltStore/Sideloadly 可直接侧载），上传
-  Actions Artifacts（保留 14 天）。`CURRENT_PROJECT_VERSION` 取
-  `github.run_number`，产物可对应到具体 run。
+  Actions Artifacts（保留 14 天）。**按平台分别收集**：一个平台 archive
+  失败时另一平台的 ipa 仍会上传（`if-no-files-found: warn`），最终成败由
+  Verify 步骤（带 `::error::` 平台标注）判定。`CURRENT_PROJECT_VERSION`
+  取 `github.run_number`，产物可对应到具体 run。
 
 工程与工具链约定：
 
 - `runs-on: macos-15` + 显式选择 **Xcode 26.3**，避免 `macos-latest` 换镜像
   导致 SDK/编译行为漂移；
 - XcodeGen（2.49.1）/ xcbeautify（3.2.1）从各自 GitHub Releases 下载固定
-  版本二进制，不走 brew；
+  版本二进制并做 **sha256 校验**，不走 brew；工具解压在 `$RUNNER_TEMP`，
+  不污染仓库工作区；
 - 稀疏检出只拉 `ios/` + `.github/`，不下载仓库根目录 ~246MB 的 APK；
 - `concurrency` 仅 PR 取消进行中的 run，push 的结果不会被下一次 push 顶掉；
 - `.xcodeproj`、`Info/`、构建产物都不入库（见 `.gitignore`）；

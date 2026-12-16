@@ -37,6 +37,8 @@ concurrency:
 env:
   XCODEGEN_VERSION: '2.49.1'
   XCBEAUTIFY_VERSION: '3.2.1'
+  XCODEGEN_SHA256: '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b'
+  XCBEAUTIFY_SHA256: '87fdbe786f71d7b2ee28c5c1ca97087587292f2c5c6f9e721cf02db8b2a3c241'
   XCODE_VERSION: '26.3'
 
 jobs:
@@ -45,7 +47,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           sparse-checkout: |
             ios
@@ -56,20 +58,25 @@ jobs:
           sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
           xcodebuild -version
 
-      - name: Install XcodeGen + xcbeautify（固定版本）
+      - name: Install XcodeGen + xcbeautify（固定版本 + sha256 校验）
         run: |
           set -eu
+          # 工具与 zip 都放 $RUNNER_TEMP，不污染仓库工作区（act 本地跑同理）
+          mkdir -p "$RUNNER_TEMP/afusekt-tools"
+          cd "$RUNNER_TEMP/afusekt-tools"
           curl -sSL -o xcodegen.zip \
             "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
-          unzip -q xcodegen.zip -d tools-dist
-          echo "$PWD/tools-dist/xcodegen/bin" >> "$GITHUB_PATH"
+          echo "${XCODEGEN_SHA256}  xcodegen.zip" | shasum -a 256 -c
+          unzip -q xcodegen.zip
           curl -sSL -o xcbeautify.zip \
             "https://github.com/cpisciotta/xcbeautify/releases/download/${XCBEAUTIFY_VERSION}/xcbeautify-${XCBEAUTIFY_VERSION}-universal-apple-macosx.zip"
-          unzip -q xcbeautify.zip -d tools-dist/xcbeautify
-          echo "$PWD/tools-dist/xcbeautify/release" >> "$GITHUB_PATH"
+          echo "${XCBEAUTIFY_SHA256}  xcbeautify.zip" | shasum -a 256 -c
+          unzip -q xcbeautify.zip -d xcbeautify
+          echo "$RUNNER_TEMP/afusekt-tools/xcodegen/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/afusekt-tools/xcbeautify/release" >> "$GITHUB_PATH"
           # 注意：$GITHUB_PATH 只对后续步骤生效，本步骤内用全路径自检
-          "$PWD/tools-dist/xcodegen/bin/xcodegen" version
-          "$PWD/tools-dist/xcbeautify/release/xcbeautify" --version
+          "$RUNNER_TEMP/afusekt-tools/xcodegen/bin/xcodegen" version
+          "$RUNNER_TEMP/afusekt-tools/xcbeautify/release/xcbeautify" --version
 
       - name: Generate Xcode project
         working-directory: ios
@@ -111,11 +118,15 @@ jobs:
       - name: Verify PR builds
         if: always() && github.event_name == 'pull_request'
         run: |
-          echo "iOS=${{ steps.build-ios.outcome }} tvOS=${{ steps.build-tvos.outcome }}"
-          if [ "${{ steps.build-ios.outcome }}" = "failure" ] || \
-             [ "${{ steps.build-tvos.outcome }}" = "failure" ]; then
-            exit 1
+          failed=0
+          if [ "${{ steps.build-ios.outcome }}" = "failure" ]; then
+            echo "::error::iOS build failed"; failed=1
           fi
+          if [ "${{ steps.build-tvos.outcome }}" = "failure" ]; then
+            echo "::error::tvOS build failed"; failed=1
+          fi
+          echo "iOS=${{ steps.build-ios.outcome }} tvOS=${{ steps.build-tvos.outcome }}"
+          exit $failed
 
       # ── push/dispatch：Release 归档 + 打包 .ipa ──
       - name: Archive iOS (unsigned)
@@ -157,34 +168,47 @@ jobs:
       - name: Verify archives
         if: always() && github.event_name != 'pull_request'
         run: |
-          echo "iOS=${{ steps.archive-ios.outcome }} tvOS=${{ steps.archive-tvos.outcome }}"
-          if [ "${{ steps.archive-ios.outcome }}" = "failure" ] || \
-             [ "${{ steps.archive-tvos.outcome }}" = "failure" ]; then
-            exit 1
+          failed=0
+          if [ "${{ steps.archive-ios.outcome }}" = "failure" ]; then
+            echo "::error::iOS archive failed"; failed=1
           fi
+          if [ "${{ steps.archive-tvos.outcome }}" = "failure" ]; then
+            echo "::error::tvOS archive failed"; failed=1
+          fi
+          echo "iOS=${{ steps.archive-ios.outcome }} tvOS=${{ steps.archive-tvos.outcome }}"
+          exit $failed
 
-      - name: Collect .app into unsigned ipas
-        if: github.event_name != 'pull_request' &&
-            steps.archive-ios.outcome == 'success' &&
-            steps.archive-tvos.outcome == 'success'
+      # 按平台分别收集：一个平台失败不影响另一平台的产物上传，
+      # 最终成败由上方 Verify 步骤判定。
+      - name: Collect iOS ipa
+        if: github.event_name != 'pull_request' && steps.archive-ios.outcome == 'success'
         working-directory: ios
         run: |
           set -eu
           mkdir -p dist
-          for t in iOS tvOS; do
-            app="$(find "build/AfusektSwift-$t.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' | head -1)"
-            test -n "$app"
-            rm -rf "dist/$t" && mkdir -p "dist/$t/Payload"
-            cp -R "$app" "dist/$t/Payload/"
-            (cd "dist/$t" && zip -qry "../AfusektSwift-$t-unsigned.ipa" Payload)
-          done
-          ls -lh dist/*.ipa
+          app="$(find build/AfusektSwift-iOS.xcarchive/Products/Applications -maxdepth 1 -name '*.app' | head -1)"
+          test -n "$app"
+          rm -rf dist/iOS && mkdir -p dist/iOS/Payload
+          cp -R "$app" dist/iOS/Payload/
+          (cd dist/iOS && zip -qry ../AfusektSwift-iOS-unsigned.ipa Payload)
+
+      - name: Collect tvOS ipa
+        if: github.event_name != 'pull_request' && steps.archive-tvos.outcome == 'success'
+        working-directory: ios
+        run: |
+          set -eu
+          mkdir -p dist
+          app="$(find build/AfusektSwift-tvOS.xcarchive/Products/Applications -maxdepth 1 -name '*.app' | head -1)"
+          test -n "$app"
+          rm -rf dist/tvOS && mkdir -p dist/tvOS/Payload
+          cp -R "$app" dist/tvOS/Payload/
+          (cd dist/tvOS && zip -qry ../AfusektSwift-tvOS-unsigned.ipa Payload)
 
       - name: Upload artifacts
         if: github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: afusekt-swift-unsigned-${{ github.sha }}
           path: ios/dist/*.ipa
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
