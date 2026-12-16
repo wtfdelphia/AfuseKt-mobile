@@ -1,92 +1,171 @@
 name: iOS CI
 
-# 所有二进制构建都在 GitHub Actions（macOS runner）完成，单 job 减少 runner 占用：
-#   build   —— XcodeGen 生成工程 + xcodebuild 编译 iOS/tvOS 两个 target（模拟器、免签名）
-#   package —— 同一 job 内 archive 两个 target 并打包为未签名 zip（Payload/*.app）上传工件
-# 本地只需源码；.xcodeproj / Info.plist / 构建产物均由 CI 生成。
+# 所有二进制构建都在 GitHub Actions（macOS runner）完成，单 job：
+#   PR            —— 只跑双 target 模拟器编译验证（continue-on-error：
+#                    一次 run 同时暴露 iOS/tvOS 两侧全部错误，不用逐轮重排队）；
+#   push/dispatch —— 跳过模拟器编译（archive 本身就验证编译），直接 Release
+#                    archive 两个 target 并打包为未签名 .ipa 上传工件。
 #
-# 注：macOS arm64 标准池容量紧张，新 run 首个 attempt 常排队 ~15min 被取消，rerun 即可；
-#     macos-latest-large 需要账户 spending limit 支持（当前 billing 报 payment/limit 问题）。
+# 稳定性约定：
+#   - runs-on 固定 macos-15，并显式选 Xcode 26.3，避免 macos-latest 换镜像
+#     导致 SDK/编译行为漂移；
+#   - XcodeGen / xcbeautify 用固定版本 release 二进制（不走 brew，不触发更新）；
+#   - 稀疏检出（仅 ios + .github），不拖仓库根目录 ~246MB 的 APK；
+#   - concurrency 仅 PR 取消进行中的 run（push 的结果不被下一次 push 顶掉）；
+#   - paths 过滤：只改 README/APK/逆向文档不触发 CI。
+#
+# 注：macos-latest-large 大容量池需账户 spending limit 支持（当前 billing
+#     报 payment/limit 问题，开通后可切换免排队）。
 
 on:
   push:
     branches: [dev, main]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-ci.yml'
   pull_request:
     branches: [dev, main]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-ci.yml'
   workflow_dispatch:
 
 concurrency:
   group: ios-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  XCODEGEN_VERSION: '2.49.1'
+  XCBEAUTIFY_VERSION: '3.2.1'
+  XCODE_VERSION: '26.3'
 
 jobs:
   build-and-package:
     name: Build + Package（iOS/tvOS）
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            ios
+            .github
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
+        run: |
+          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          xcodebuild -version
+
+      - name: Install XcodeGen + xcbeautify（固定版本）
+        run: |
+          set -eu
+          curl -sSL -o xcodegen.zip \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          unzip -q xcodegen.zip -d tools-dist
+          echo "$PWD/tools-dist/xcodegen/bin" >> "$GITHUB_PATH"
+          curl -sSL -o xcbeautify.zip \
+            "https://github.com/cpisciotta/xcbeautify/releases/download/${XCBEAUTIFY_VERSION}/xcbeautify-${XCBEAUTIFY_VERSION}-universal-apple-macosx.zip"
+          unzip -q xcbeautify.zip -d tools-dist/xcbeautify
+          echo "$PWD/tools-dist/xcbeautify/release" >> "$GITHUB_PATH"
+          xcodegen version
+          xcbeautify --version
 
       - name: Generate Xcode project
         working-directory: ios
         run: xcodegen generate
 
+      # ── PR：编译验证（两平台都跑完再统一判定）──
       - name: Build iOS target
+        if: github.event_name == 'pull_request'
+        id: build-ios
+        continue-on-error: true
         working-directory: ios
         run: |
+          set -o pipefail
           xcodebuild build \
             -project AfusektSwift.xcodeproj \
             -scheme AfusektSwift-iOS \
             -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
+            ARCHS=arm64 \
             CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGN_IDENTITY=
+            CODE_SIGN_IDENTITY= | xcbeautify --renderer github-actions
 
       - name: Build tvOS target
+        if: github.event_name == 'pull_request'
+        id: build-tvos
+        continue-on-error: true
         working-directory: ios
         run: |
+          set -o pipefail
           xcodebuild build \
             -project AfusektSwift.xcodeproj \
             -scheme AfusektSwift-tvOS \
             -configuration Debug \
             -destination 'generic/platform=tvOS Simulator' \
+            ARCHS=arm64 \
             CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGN_IDENTITY=
+            CODE_SIGN_IDENTITY= | xcbeautify --renderer github-actions
 
-      # ── package（PR 只编译验证，不打包）──
+      - name: Verify PR builds
+        if: always() && github.event_name == 'pull_request'
+        run: |
+          echo "iOS=${{ steps.build-ios.outcome }} tvOS=${{ steps.build-tvos.outcome }}"
+          if [ "${{ steps.build-ios.outcome }}" = "failure" ] || \
+             [ "${{ steps.build-tvos.outcome }}" = "failure" ]; then
+            exit 1
+          fi
+
+      # ── push/dispatch：Release 归档 + 打包 .ipa ──
       - name: Archive iOS (unsigned)
         if: github.event_name != 'pull_request'
+        id: archive-ios
+        continue-on-error: true
         working-directory: ios
         run: |
+          set -o pipefail
           xcodebuild archive \
             -project AfusektSwift.xcodeproj \
             -scheme AfusektSwift-iOS \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath build/AfusektSwift-iOS.xcarchive \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=
+            CODE_SIGN_IDENTITY= | xcbeautify --renderer github-actions
 
       - name: Archive tvOS (unsigned)
         if: github.event_name != 'pull_request'
+        id: archive-tvos
+        continue-on-error: true
         working-directory: ios
         run: |
+          set -o pipefail
           xcodebuild archive \
             -project AfusektSwift.xcodeproj \
             -scheme AfusektSwift-tvOS \
             -configuration Release \
             -destination 'generic/platform=tvOS' \
             -archivePath build/AfusektSwift-tvOS.xcarchive \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=
+            CODE_SIGN_IDENTITY= | xcbeautify --renderer github-actions
 
-      - name: Collect .app into unsigned zips
-        if: github.event_name != 'pull_request'
+      - name: Verify archives
+        if: always() && github.event_name != 'pull_request'
+        run: |
+          echo "iOS=${{ steps.archive-ios.outcome }} tvOS=${{ steps.archive-tvos.outcome }}"
+          if [ "${{ steps.archive-ios.outcome }}" = "failure" ] || \
+             [ "${{ steps.archive-tvos.outcome }}" = "failure" ]; then
+            exit 1
+          fi
+
+      - name: Collect .app into unsigned ipas
+        if: github.event_name != 'pull_request' &&
+            steps.archive-ios.outcome == 'success' &&
+            steps.archive-tvos.outcome == 'success'
         working-directory: ios
         run: |
           set -eu
@@ -94,16 +173,17 @@ jobs:
           for t in iOS tvOS; do
             app="$(find "build/AfusektSwift-$t.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' | head -1)"
             test -n "$app"
-            rm -rf "dist/Payload-$t"
-            mkdir -p "dist/Payload-$t"
-            cp -R "$app" "dist/Payload-$t/"
-            (cd dist && zip -qry "AfusektSwift-$t-unsigned.zip" "Payload-$t")
+            rm -rf "dist/$t" && mkdir -p "dist/$t/Payload"
+            cp -R "$app" "dist/$t/Payload/"
+            (cd "dist/$t" && zip -qry "../AfusektSwift-$t-unsigned.ipa" Payload)
           done
+          ls -lh dist/*.ipa
 
       - name: Upload artifacts
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: afusekt-swift-unsigned-${{ github.sha }}
-          path: ios/dist/*.zip
+          path: ios/dist/*.ipa
           if-no-files-found: error
+          retention-days: 14

@@ -149,24 +149,28 @@ Emby REST 端点散见于 `defpackage/`（148 个文件含 emby 引用），典�
 
 | # | 定制功能 | 代码落点 |
 |---|---|---|
-| 1 | 解锁永久 PRO 权益 | `ios/Sources/Core/Entitlements.swift`（`permanentPro` 默认 true）、`Core/FeatureFlags.swift`（五项 PRO 开关）、`Services/PurchaseService.swift`（协议 + 本地解锁实现，保留 5 个商品 ID，可换回 StoreKit）、`UI/SettingsView.swift` |
-| 2 | 移除遥测与更新 | `Services/Telemetry.swift`（NullTelemetry；无 Firebase、无更新检查 UI/请求） |
-| 3 | 绕过 TV 版登录 | `Network/OfficialAccountService.swift`（NoLoginAccountService，tvOS 工厂默认免登录）、`App/RootView.swift`（`#if os(tvOS)` 直达）、`UI/TVHomeView.swift` |
-| 4 | iOS→TV 的 Emby 局域网写入 | `Network/EmbyClient.swift`（RemoteSearch/Apply、MetadataEditor、Images 上传、Playing/Progress、Playlists 写入）、`Services/WriteBridge.swift`（App Group `group.com.attempt.afusekt` 共享配置 + 写入队列 + 记录）、`Network/LANDiscovery.swift`（mDNS + 手动 IP 兜底）、`UI/WriteLogView.swift`、`Services/LibrarySync.swift` |
+| 1 | 解锁永久 PRO 权益 | `ios/Sources/Shared/Core/Entitlements.swift`（`permanentPro` 默认 true）、`Shared/Core/FeatureFlags.swift`（五项 PRO 开关）、`Shared/Services/PurchaseService.swift`（协议 + 本地解锁实现，保留 5 个商品 ID，可换回 StoreKit）、`Shared/UI/SettingsView.swift` |
+| 2 | 移除遥测与更新 | `Shared/Services/Telemetry.swift`（NullTelemetry；无 Firebase、无更新检查 UI/请求） |
+| 3 | 绕过 TV 版登录 | `Shared/Network/OfficialAccountService.swift`（NoLoginAccountService，tvOS 工厂默认免登录）、`Shared/App/RootView.swift`（`#if os(tvOS)` 直达）、`tvOS/TVHomeView.swift` |
+| 4 | iOS→TV 的 Emby 局域网写入 | `Shared/Network/EmbyClient.swift`（RemoteSearch/Apply、MetadataEditor、Images 上传、Playing/Progress、Playlists 写入）、`Shared/Services/WriteBridge.swift`（App Group `group.com.attempt.afusekt` 共享配置 + 写入队列 + 记录）、`Shared/Network/LANDiscovery.swift`（mDNS + 手动 IP 兜底）、`Shared/UI/WriteLogView.swift`、`Shared/Services/LibrarySync.swift` |
 
 构建（需 Mac）：
 
 ```bash
+# XcodeGen 任意版本即可（CI 用固定 2.49.1 release 二进制）
 brew install xcodegen
 cd ios && xcodegen generate && open AfusektSwift.xcodeproj
 ```
 
 **分支与 CI**：开发在独立 `dev` 分支（远程 `cloud` = wtfdelphia/AfuseKt-mobile）；
-所有二进制构建走 GitHub Actions（`.github/workflows/ios-ci.yml`，macOS runner）：
-`build` job 做 iOS/tvOS 编译验证，`package` job 归档并产出未签名
-`AfusektSwift-{iOS,tvOS}-unsigned.zip` 工件。`.xcodeproj`、`Info/`、工具链与
-反编译产物（`tools/`、`jadx-out*/`、`apktool-out/`）均不入库；TV 样本 APK
-（119 MB）超 GitHub 单文件 100 MB 上限，同样以 .gitignore 排除。
+所有二进制构建走 GitHub Actions（`.github/workflows/ios-ci.yml`，单 job，
+`macos-15` + 固定 Xcode 26.3）：PR 只做双 target 编译验证（continue-on-error，
+一次暴露两平台错误）；push/dispatch 直接 Release 归档并产出按 IPA 规范打包的
+未签名 `AfusektSwift-{iOS,tvOS}-unsigned.ipa`（顶层 `Payload/*.app`，可侧载），
+工件保留 14 天，`CURRENT_PROJECT_VERSION` = run number。paths 过滤：仅
+`ios/**` 与 workflow 自身变更触发；稀疏检出不拉根目录 APK。`.xcodeproj`、
+`Info/`、工具链与反编译产物（`tools/`、`jadx-out*/`、`apktool-out/`）均不入库；
+TV 样本 APK（119 MB）超 GitHub 单文件 100 MB 上限，同样以 .gitignore 排除。
 
 ## 5. 关键类索引（便于后续复查）
 
