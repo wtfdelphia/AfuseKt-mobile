@@ -125,6 +125,10 @@ struct PosterCell: View {
     let client: EmbyClient?
     var posterWidth: CGFloat = 110
 
+    /// B+C 返工 #15：持订阅读 ratingBadgeEnabled——
+    /// 原来直读 AppSettings.shared 无 @ObservedObject，开关切换不刷新。
+    @ObservedObject private var settings = AppSettings.shared
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             posterWithBadge
@@ -142,7 +146,7 @@ struct PosterCell: View {
     /// 海报 + 评分角标（覆盖层；设置关闭或无评分时退化为纯海报）。
     private var posterWithBadge: some View {
         poster.overlay(alignment: .bottomTrailing) {
-            if AppSettings.shared.ratingBadgeEnabled,
+            if settings.ratingBadgeEnabled,
                let rating = item.communityRating, rating > 0 {
                 Text(String(format: "★ %.1f", rating))
                     .font(.caption2.bold())

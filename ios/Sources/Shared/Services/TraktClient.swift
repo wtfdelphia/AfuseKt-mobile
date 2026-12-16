@@ -39,28 +39,42 @@ struct TraktHistoryItem: Identifiable, Equatable {
     var watchedAt: String
 }
 
+/// 设备 token 响应（返工 #9：轮询成功后同时拿 access / refresh token）。
+struct TraktDeviceToken: Decodable {
+    var accessToken: String
+    var refreshToken: String?
+
+    enum CodingKeys: String, CodingKey {
+        case accessToken = "access_token"
+        case refreshToken = "refresh_token"
+    }
+}
+
 /// TraktClient：URLSession + async/await。
 /// - 认证：设备码激活流（jadx fq.java 同端点）——
 ///   POST https://auth.trakt.tv/oauth/device/code → 显示 user_code + verification_url →
-///   轮询 POST /oauth/device/token（400 = pending/slow_down，200 = 拿 token）；
+///   轮询 POST /oauth/device/token（400 = pending/slow_down，200 = 拿 token；
+///   返工 #9：请求体补 client_secret）；
 ///   拿不到时 UI 提供「手动粘贴 token」兜底（AppSettings.traktAccessToken）。
-/// - client_id：沿用原版常量（fq.l）。
+/// - client_id / client_secret（返工 #9）：移入设置页（AppSettings 两键，
+///   去 trakt.tv/api/apps 注册）——公开仓库不放别人的 OAuth 应用，删硬编码常量；
+///   默认值从 AppSettings.shared 读取，调用方无需改动。
 final class TraktClient {
-    /// 原版 Android 同款 Trakt client id（jadx fq.java 常量 l）。
-    static let defaultClientID = "5f7ee5bce758c1ab707097b84113b7c22120081033fd572a2451d60903ba1a33"
-
     static let apiBase = "https://api.trakt.tv"
     static let authBase = "https://auth.trakt.tv"
 
     var accessToken: String
     private let clientID: String
+    private let clientSecret: String
     private let session: URLSession
 
     init(accessToken: String = "",
-         clientID: String = TraktClient.defaultClientID,
+         clientID: String = AppSettings.shared.traktClientID,
+         clientSecret: String = AppSettings.shared.traktClientSecret,
          session: URLSession = .shared) {
         self.accessToken = accessToken
         self.clientID = clientID
+        self.clientSecret = clientSecret
         self.session = session
     }
 
@@ -76,19 +90,16 @@ final class TraktClient {
         return try JSONDecoder().decode(TraktDeviceCode.self, from: data)
     }
 
-    /// 轮询设备 token：nil = 仍在等待（pending / slow_down），非 nil = access_token。
-    func pollDeviceToken(deviceCode: String) async throws -> String? {
-        let body: [String: String] = ["code": deviceCode, "client_id": clientID]
+    /// 轮询设备 token：nil = 仍在等待（pending / slow_down），非 nil = token 对。
+    func pollDeviceToken(deviceCode: String) async throws -> TraktDeviceToken? {
+        // 返工 #9：请求体补 client_secret（Trakt 设备码流要求）。
+        let body: [String: String] = ["code": deviceCode,
+                                      "client_id": clientID,
+                                      "client_secret": clientSecret]
         let (data, status) = try await post(urlString: "\(Self.authBase)/oauth/device/token", body: body)
         switch status {
         case 200:
-            struct TokenResponse: Decodable {
-                var accessToken: String
-                enum CodingKeys: String, CodingKey {
-                    case accessToken = "access_token"
-                }
-            }
-            return try JSONDecoder().decode(TokenResponse.self, from: data).accessToken
+            return try JSONDecoder().decode(TraktDeviceToken.self, from: data)
         case 400, 404:
             return nil
         default:

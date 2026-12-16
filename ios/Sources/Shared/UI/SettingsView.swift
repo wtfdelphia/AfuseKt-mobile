@@ -243,14 +243,12 @@ struct SettingsView: View {
             }
             TextField("APP 全局忽略 HTTPS 证书域名", text: $appSettings.ignoredCertificateHosts)
                 #if os(iOS)
-                #if os(iOS)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                #endif
                 .keyboardType(.URL)
                 #endif
         } footer: {
-            Text("忽略证书域名仅影响 APP 网络请求，多个域名用逗号分隔；留空恢复严格验证。")
+            Text("已生效（返工 #17）：列表内域名的证书挑战直接放行，支持 *.domain 通配；多个域名用逗号分隔，留空恢复严格验证。")
         }
     }
 
@@ -381,6 +379,21 @@ struct SettingsView: View {
 
     private var traktSection: some View {
         Section("Trakt") {
+            // B+C 返工 #9：OAuth 应用凭据移入设置（去 trakt.tv/api/apps 注册），
+            // 未填时设备码登录禁用。
+            TextField("Client ID", text: $appSettings.traktClientID)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                #endif
+            TextField("Client Secret", text: $appSettings.traktClientSecret)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                #endif
+            Text("去 trakt.tv/api/apps 注册应用获取凭据（公开仓库不内置默认应用）")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             HStack {
                 Image(systemName: appSettings.traktAccessToken.isEmpty ? "person.crop.circle" : "checkmark.circle.fill")
                     .foregroundStyle(appSettings.traktAccessToken.isEmpty ? .secondary : .green)
@@ -399,10 +412,18 @@ struct SettingsView: View {
             } label: {
                 Text(traktDeviceCode == nil ? "设备码登录" : "重新获取设备码")
             }
+            .disabled(appSettings.traktClientID.isEmpty || appSettings.traktClientSecret.isEmpty)
+            if appSettings.traktClientID.isEmpty || appSettings.traktClientSecret.isEmpty {
+                Text("请先填写 Client ID / Client Secret 再登录")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
             HStack {
                 TextField("手动粘贴 token（兜底）", text: $manualTraktToken)
+                    #if os(iOS)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    #endif
                 Button("保存") {
                     guard !manualTraktToken.isEmpty else { return }
                     appSettings.traktAccessToken = manualTraktToken
@@ -426,7 +447,7 @@ struct SettingsView: View {
                 Text(traktMessage).font(.footnote).foregroundStyle(.secondary)
             }
         } footer: {
-            Text("设备码激活：显示设备码 → 验证页输入 → 自动取回 token；与聚合历史互斥语义见「与 Trakt 追剧日历互斥」。")
+            Text("设备码激活：显示设备码 → 验证页输入 → 自动取回 token（access/refresh 均存 Keychain）；与聚合历史互斥语义见「与 Trakt 追剧日历互斥」。")
         }
     }
 
@@ -434,14 +455,19 @@ struct SettingsView: View {
     private func startTraktLogin() async {
         traktMessage = nil
         do {
-            let client = TraktClient()
+            // 返工 #9：凭据来自设置（不再用硬编码常量）。
+            let client = TraktClient(clientID: appSettings.traktClientID,
+                                     clientSecret: appSettings.traktClientSecret)
             let code = try await client.requestDeviceCode()
             traktDeviceCode = code
             for _ in 0..<40 {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 if let token = try? await client.pollDeviceToken(deviceCode: code.deviceCode),
-                   !token.isEmpty {
-                    appSettings.traktAccessToken = token
+                   !token.accessToken.isEmpty {
+                    appSettings.traktAccessToken = token.accessToken
+                    if let refresh = token.refreshToken {
+                        appSettings.traktRefreshToken = refresh
+                    }
                     traktDeviceCode = nil
                     traktMessage = "Trakt 登录成功"
                     return

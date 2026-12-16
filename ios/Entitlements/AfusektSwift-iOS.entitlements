@@ -7,8 +7,11 @@
 		<string>group.com.attempt.afusekt</string>
 	</array>
 	<key>keychain-access-groups</key>
+	<!-- B+C 返工 #12：$(AppIdentifierPrefix) 签名时展开 Team ID；
+	     未签名/侧载（AltStore/Sideloadly）由工具重写为实际 Team ID。
+	     程序内 kSecAttrAccessGroup 保持 group 字面量，见 SecretStore 注释。 -->
 	<array>
-		<string>group.com.attempt.afusekt</string>
+		<string>$(AppIdentifierPrefix)group.com.attempt.afusekt</string>
 	</array>
 </dict>
 </plist>

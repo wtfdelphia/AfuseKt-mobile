@@ -11,6 +11,11 @@ import SwiftUI
 struct AfusektApp: App {
     @StateObject private var appState = AppState()
 
+    #if os(iOS)
+    /// B+C 返工 #6：后台会话系统回调（iOS/AppDelegate.swift）。
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    #endif
+
     var body: some Scene {
         WindowGroup {
             RootView()

@@ -29,6 +29,9 @@ struct PlayerView: View {
     /// 直链播放（Phase C C2 内容源）：非 nil 时忽略 streamingURL，直接播该地址
     /// （Alist /d、WebDAV、Strm 内容 URL）。
     var directStreamURL: URL? = nil
+    /// 直链播放请求头（B+C 返工 #11：WebDAV Basic 认证经
+    /// AVURLAsset HTTPHeaderFields 注入，不再拼进 URL）。
+    var directStreamHeaders: [String: String] = [:]
 
     @EnvironmentObject private var appState: AppState
     @ObservedObject private var settings = AppSettings.shared
@@ -111,10 +114,14 @@ struct PlayerView: View {
         MediaTrack(id: "en", label: "English"),
     ]
 
-    init(item: EmbyItem, episodeQueue: [EmbyItem] = [], directStreamURL: URL? = nil) {
+    init(item: EmbyItem,
+         episodeQueue: [EmbyItem] = [],
+         directStreamURL: URL? = nil,
+         directStreamHeaders: [String: String] = [:]) {
         self.item = item
         self.episodeQueue = episodeQueue
         self.directStreamURL = directStreamURL
+        self.directStreamHeaders = directStreamHeaders
         _currentEpisode = State(initialValue: item)
     }
 
@@ -568,7 +575,16 @@ struct PlayerView: View {
         trackOptionsLoaded = false
         subtitleMemoryApplied = false
 
-        let playerItem = AVPlayerItem(url: url)
+        // 返工 #11：直链带认证头时经 AVURLAsset 选项注入请求头
+        //（AVURLAssetHTTPHeaderFieldsKey 双端可用）；否则常规 URL 起播。
+        let playerItem: AVPlayerItem
+        if let directStreamURL, !directStreamHeaders.isEmpty {
+            let asset = AVURLAsset(url: directStreamURL,
+                                   options: [AVURLAssetHTTPHeaderFieldsKey: directStreamHeaders])
+            playerItem = AVPlayerItem(asset: asset)
+        } else {
+            playerItem = AVPlayerItem(url: url)
+        }
         player.replaceCurrentItem(with: playerItem)
         player.defaultRate = Float(currentRate)
         player.play()
@@ -816,11 +832,13 @@ struct PlayerView: View {
     // MARK: 下载
 
     private func downloadCurrent() {
-        guard let client = appState.makeClient(),
-              let url = client.streamingURL(itemID: currentEpisode.id) else { return }
-        DownloadManager.shared.enqueue(itemID: currentEpisode.id,
-                                       name: currentEpisode.name,
-                                       url: url)
+        // 返工 #4：下载 URL 由 DownloadManager 现拼（Emby 原文件流，
+        // 带当前 token 与生效线路），调用方不再传 streamingURL。
+        guard DownloadManager.shared.enqueue(itemID: currentEpisode.id,
+                                             name: currentEpisode.name) != nil else {
+            message = "缺少服务器配置"
+            return
+        }
         message = "已加入下载队列"
     }
 

@@ -19,12 +19,14 @@ struct ContentSourceBrowserView: View {
     @State private var playing: PlaybackTarget?
     @State private var isResolving = false
 
-    /// sheet 播放目标：合成 EmbyItem + 直链 URL。
+    /// sheet 播放目标：合成 EmbyItem + 直链 URL + 播放请求头
+    /// （返工 #11：WebDAV Basic 认证头不再拼 URL）。
     struct PlaybackTarget: Identifiable {
         var id: String { itemID }
         var itemID: String
         var item: EmbyItem
         var url: URL
+        var headers: [String: String]
     }
 
     private var provider: ContentSourceProvider { manager.provider(for: source) }
@@ -66,7 +68,9 @@ struct ContentSourceBrowserView: View {
             }
         }
         .sheet(item: $playing) { target in
-            PlayerView(item: target.item, directStreamURL: target.url)
+            PlayerView(item: target.item,
+                       directStreamURL: target.url,
+                       directStreamHeaders: target.headers)
         }
         .task { await load() }
     }
@@ -135,7 +139,10 @@ struct ContentSourceBrowserView: View {
             let displayItem = EmbyItem(id: source.id.uuidString + ":" + file.path,
                                        name: file.name.replacingOccurrences(of: ".strm", with: ""),
                                        type: "Movie")
-            playing = PlaybackTarget(itemID: file.path, item: displayItem, url: directURL)
+            playing = PlaybackTarget(itemID: file.path,
+                                     item: displayItem,
+                                     url: directURL,
+                                     headers: provider.playbackHeaders)
         } catch {
             errorMessage = error.localizedDescription
         }

@@ -4,7 +4,7 @@ import Combine
 // MARK: - 多服务器管理（Phase A §3-2 + 审核返工 #1/#3/#4/#5）
 
 /// ServerManager：App Group（group.com.attempt.afusekt）内保存多份 EmbyServerConfig
-/// （JSON 编码，token 不入 JSON——见 EmbyTokenStore）+ currentServerID，
+/// （JSON 编码，token 不入 JSON——见 SecretStore）+ currentServerID，
 /// 提供 list / add / update / remove / setCurrent。
 ///
 /// 写路径约定（审核返工 #5）：bridge 的单份配置写回只发生在 persist() 内部
@@ -21,7 +21,7 @@ final class ServerManager: ObservableObject {
 
     private let defaults: UserDefaults
     private let bridge: EmbyLANWriteBridge
-    private let tokens: EmbyTokenStore
+    private let tokens: SecretStore
 
     private enum Keys {
         static let servers = "afusekt.servers.list"
@@ -38,7 +38,7 @@ final class ServerManager: ObservableObject {
 
     init(defaults: UserDefaults? = nil,
          bridge: EmbyLANWriteBridge = .shared,
-         tokens: EmbyTokenStore = .shared) {
+         tokens: SecretStore = .shared) {
         let store = defaults ?? UserDefaults(suiteName: EmbyLANWriteBridge.appGroupID) ?? .standard
         self.defaults = store
         self.bridge = bridge
@@ -73,6 +73,12 @@ final class ServerManager: ObservableObject {
                     tokens.setToken(snapshot.accessToken, for: snapshotConfig.id)
                 }
                 servers.append(snapshotConfig)
+                // B+C 返工 #13：收编后设为当前服务器——但仅当列表此前没有
+                // 当前选择（currentServerID == nil）时；用户已有选择时不覆盖，
+                // 避免每次 TV 端写入都把 iOS 的当前服务器抢走。
+                if currentServerID == nil {
+                    currentServerID = snapshotConfig.id
+                }
             }
         }
         if !migrated {

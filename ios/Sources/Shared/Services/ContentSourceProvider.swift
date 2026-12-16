@@ -19,18 +19,26 @@ enum ContentSourceKind: String, Codable, CaseIterable, Identifiable {
 }
 
 /// 内容源配置（App Group JSON 持久化，ContentSourceManager 管理）。
+/// 返工 #10：token / username / password 为敏感字段，**不入 JSON**——
+/// 由 ContentSourceManager 转存 SecretStore（service = afusekt.content.source）；
+/// 旧 JSON 里的明文在一次性迁移（afusekt.content.sources.migrated）时写入 Keychain。
 struct ContentSourceConfig: Codable, Identifiable, Equatable {
     var id: UUID = UUID()
     var name: String
     var kind: ContentSourceKind
     /// Alist / WebDAV 基础地址（如 https://alist.example.com 或 http://nas:8080/dav）。
     var url: String
-    /// Alist token（Authorization 头）。
+    /// Alist token（Authorization 头；Keychain 存储）。
     var token: String = ""
-    /// WebDAV 用户名。
+    /// WebDAV 用户名（Keychain 存储）。
     var username: String = ""
-    /// WebDAV 密码（Basic 认证；Alist 时忽略）。
+    /// WebDAV 密码（Basic 认证；Alist 时忽略；Keychain 存储）。
     var password: String = ""
+
+    // 敏感字段不进 JSON：持久化只含 id / name / kind / url。
+    private enum CodingKeys: String, CodingKey {
+        case id, name, kind, url
+    }
 }
 
 /// 内容源目录节点（统一浏览模型）。
@@ -57,6 +65,21 @@ protocol ContentSourceProvider {
     func listChildren(path: String) async throws -> [ContentFile]
     /// 文件可播放 / 可下载 URL。
     func fileURL(for file: ContentFile) throws -> URL
+    /// 播放 / 取文件所需请求头（返工 #11：WebDAV Basic 认证不再拼进 URL，
+    /// PlayerView 经 AVURLAsset HTTPHeaderFields 注入；Alist 私有源同用 Authorization）。
+    var playbackHeaders: [String: String] { get }
+}
+
+extension ContentSourceProvider {
+    var playbackHeaders: [String: String] { [:] }
+}
+
+/// 路径逐段百分号编码一次（保留 / 分隔符；返工 #8——
+/// 避免「逐段编码后再 appendingPathComponent」把 % 二次编码成 %25）。
+func percentEncodedPathSegments(_ path: String) -> String {
+    path.split(separator: "/", omittingEmptySubsequences: false)
+        .map { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }
+        .joined(separator: "/")
 }
 
 // MARK: Alist
@@ -161,13 +184,23 @@ struct AlistSourceProvider: ContentSourceProvider {
         }
     }
 
+    var playbackHeaders: [String: String] {
+        config.token.isEmpty ? [:] : ["Authorization": config.token]
+    }
+
     func fileURL(for file: ContentFile) throws -> URL {
         let base = try Self.baseURL(for: config)
-        // /d/{path}：逐段百分号编码，保留路径分隔符。
-        let encoded = file.path.split(separator: "/")
-            .map { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }
-            .joined(separator: "/")
-        return base.appendingPathComponent("/d\(encoded)")
+        // 返工 #8：URLComponents.percentEncodedPath 整体设置编码路径
+        // （base 地址可能带路径前缀，保留之；中文/空格文件名不再双重编码）。
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            throw EmbyError.badURL
+        }
+        let baseSegments = components.percentEncodedPath
+        let prefix = baseSegments.isEmpty || baseSegments.hasSuffix("/")
+            ? baseSegments
+            : baseSegments + "/"
+        components.percentEncodedPath = prefix + "d" + percentEncodedPathSegments(file.path)
+        return components.url ?? base
     }
 
     static func baseURL(for config: ContentSourceConfig) throws -> URL {
@@ -180,9 +213,11 @@ struct AlistSourceProvider: ContentSourceProvider {
 
 // MARK: WebDAV
 
-/// WebDAV provider：PROPFIND(depth:1) + XMLDocument 解析；
-/// 播放 = GET（URLSession 基础实现；Basic 认证——URL 内嵌凭据供 AVPlayer 使用，
-/// Digest 挑战未单独实现，失败时提示改填账号密码或换 Alist，见 SubtitleSearchView 语义）。
+/// WebDAV provider：PROPFIND(depth:1) + XMLParser(SAX) 解析（返工 #3——
+/// 原 DOM 解析类为 macOS-only，SAX 双端可用）；
+/// 播放 = GET（Basic 认证经 playbackHeaders 请求头——PlayerView 用
+/// AVURLAsset HTTPHeaderFields 注入，返工 #11；Digest 挑战未单独实现，
+/// 失败时提示改填账号密码或换 Alist）。
 struct WebDAVSourceProvider: ContentSourceProvider {
     let config: ContentSourceConfig
     private let session: URLSession
@@ -227,40 +262,128 @@ struct WebDAVSourceProvider: ContentSourceProvider {
         return try Self.parsePropfind(data: data, requestPath: normalized)
     }
 
-    func fileURL(for file: ContentFile) throws -> URL {
-        guard var components = URLComponents(string: "\(baseString())\(file.path)") else {
-            throw EmbyError.badURL
-        }
-        // URL 内嵌凭据：AVPlayer 直接可用（Basic）；请求头方式仅覆盖 URLSession 路径。
-        if !config.username.isEmpty {
-            components.user = config.username
-            components.password = config.password
-        }
-        return components.url ?? URL(string: "\(baseString())\(file.path)")!
+    var playbackHeaders: [String: String] {
+        authorizationHeader.map { ["Authorization": $0] } ?? [:]
     }
 
-    /// PROPFIND XML 解析（XMLDocument，双端可用）：
-    /// 遍历 response 节点取 href / resourcetype(collection) / getcontentlength，跳过自身。
-    static func parsePropfind(data: Data, requestPath: String) throws -> [ContentFile] {
-        let document = try XMLDocument(data: data, options: [])
-        guard let root = document.rootElement() else { return [] }
-
-        func descendants(_ element: XMLElement, named name: String) -> [XMLElement] {
-            var result: [XMLElement] = []
-            for child in element.elements(forName: name) ?? [] {
-                result.append(child)
-                result.append(contentsOf: descendants(child, named: name))
-            }
-            return result
+    func fileURL(for file: ContentFile) throws -> URL {
+        guard let base = URL(string: baseString()) else { throw EmbyError.badURL }
+        // 返工 #11：不再把 user:pass 拼进 URL（特殊字符密码无需转义）——
+        // 播放认证走 playbackHeaders；这里只产直链地址。
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            throw EmbyError.badURL
         }
+        let baseSegments = components.percentEncodedPath
+        let prefix = baseSegments.isEmpty || baseSegments.hasSuffix("/")
+            ? baseSegments
+            : baseSegments + "/"
+        let relative = file.path.hasPrefix("/") ? String(file.path.dropFirst()) : file.path
+        components.percentEncodedPath = prefix + percentEncodedPathSegments(relative)
+        return components.url ?? base
+    }
 
-        // 节点带 d: 前缀（Apache/Nginx 常见）或无前缀：两种都找。
-        let responses = descendants(root, named: "response") + descendants(root, named: "d:response")
+    /// PROPFIND XML 解析（返工 #3：SAX XMLParser——原 DOM 解析类是
+    /// macOS-only；XMLParser 双端可用）：跟踪 <d:response> 节点，收集
+    /// href / getcontentlength / resourcetype(collection)；元素名统一取
+    /// ":" 后段（d: 前缀与无前缀写法通用）。
+    static func parsePropfind(data: Data, requestPath: String) throws -> [ContentFile] {
+        let parser = PropfindParser(requestPath: requestPath)
+        guard parser.parse(data: data) else {
+            throw EmbyError.decoding("PROPFIND XML")
+        }
+        return parser.files
+    }
+}
+
+/// PROPFIND SAX 解析器：逐 <d:response> 收集条目，最终去重 + 目录优先排序
+/// （排序语义与原实现一致：目录优先 + 名称排序）。
+private final class PropfindParser: NSObject, XMLParserDelegate {
+    private struct Entry {
+        var href: String?
+        var size: Int64?
+        var isCollection = false
+    }
+
+    private let requestPath: String
+    private var entries: [Entry] = []
+    private var current = Entry()
+    private var inResponse = false
+    private var inResourcetype = false
+    private var textBuffer = ""
+
+    /// 解析产物（去重 + 目录优先 + 名称排序）。
+    private(set) var files: [ContentFile] = []
+
+    init(requestPath: String) {
+        self.requestPath = requestPath
+        super.init()
+    }
+
+    func parse(data: Data) -> Bool {
+        let parser = XMLParser(data: data)
+        parser.delegate = self
+        guard parser.parse() else { return false }
+        files = buildFiles()
+        return true
+    }
+
+    /// "d:response" / "response" 统一取冒号后段。
+    private func localName(_ name: String) -> String {
+        guard let colon = name.lastIndex(of: ":") else { return name }
+        return String(name[name.index(after: colon)...])
+    }
+
+    func parser(_ parser: XMLParser,
+                didStartElement elementName: String,
+                namespaceURI: String?,
+                qualifiedName qName: String?,
+                attributes attributeDict: [String: String] = [:]) {
+        textBuffer = ""
+        let local = localName(elementName)
+        switch local {
+        case "response":
+            inResponse = true
+            current = Entry()
+        case "resourcetype" where inResponse:
+            inResourcetype = true
+        case "collection" where inResponse && inResourcetype:
+            current.isCollection = true
+        default:
+            break
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        textBuffer += string
+    }
+
+    func parser(_ parser: XMLParser,
+                didEndElement elementName: String,
+                namespaceURI: String?,
+                qualifiedName qName: String?) {
+        let local = localName(elementName)
+        if local == "resourcetype" {
+            inResourcetype = false
+        }
+        guard inResponse else { return }
+        switch local {
+        case "href":
+            current.href = textBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
+        case "getcontentlength":
+            current.size = Int64(textBuffer.trimmingCharacters(in: .whitespacesAndNewlines))
+        case "response":
+            entries.append(current)
+            inResponse = false
+        default:
+            break
+        }
+    }
+
+    private func buildFiles() -> [ContentFile] {
         var result: [ContentFile] = []
         var seen = Set<String>()
-        for response in responses {
-            let children = descendants(response, named: "href") + descendants(response, named: "d:href")
-            guard let hrefElement = children.first, let href = hrefElement.string else { continue }
+        for entry in entries {
+            guard let href = entry.href, !href.isEmpty else { continue }
             let decoded = href.removingPercentEncoding ?? href
             // 去掉 base 前缀，只留路径；目录 href 以 / 结尾。
             let pathOnly = decoded.hasPrefix(requestPath.isEmpty ? "/" : requestPath)
@@ -270,21 +393,12 @@ struct WebDAVSourceProvider: ContentSourceProvider {
             let key = isDirectory ? String(pathOnly.dropLast()) : pathOnly
             guard !key.isEmpty, !seen.contains(key) else { continue }
             seen.insert(key)
-
-            let isCollection = !(descendants(response, named: "resourcetype")
-                                    + descendants(response, named: "d:resourcetype")).isEmpty
-            var size: Int64?
-            let lengthElements = descendants(response, named: "getcontentlength")
-                + descendants(response, named: "d:getcontentlength")
-            if let text = lengthElements.first?.string {
-                size = Int64(text.trimmingCharacters(in: .whitespacesAndNewlines))
-            }
             let name = (key.split(separator: "/").last).map(String.init) ?? key
             result.append(ContentFile(id: key,
                                       name: name,
                                       path: key,
-                                      isDirectory: isCollection || isDirectory,
-                                      size: size))
+                                      isDirectory: entry.isCollection || isDirectory,
+                                      size: entry.size))
         }
         return result.sorted { lhs, rhs in
             if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
@@ -302,36 +416,80 @@ final class ContentSourceManager: ObservableObject {
 
     private let defaults: UserDefaults
     private static let key = "afusekt.content.sources"
+    private static let migratedKey = "afusekt.content.sources.migrated"
 
     @Published private(set) var sources: [ContentSourceConfig] = []
+
+    /// 旧 JSON 形态（含明文密钥字段）——只读，供一次性迁移（返工 #10）。
+    private struct LegacyConfig: Decodable {
+        var id: UUID
+        var name: String
+        var kind: ContentSourceKind
+        var url: String
+        var token: String?
+        var username: String?
+        var password: String?
+    }
 
     init(defaults: UserDefaults? = nil) {
         let store = defaults ?? UserDefaults(suiteName: EmbyLANWriteBridge.appGroupID) ?? .standard
         self.defaults = store
-        if let data = store.data(forKey: Self.key),
-           let decoded = try? JSONDecoder().decode([ContentSourceConfig].self, from: data) {
-            self.sources = decoded
+        guard let data = store.data(forKey: Self.key),
+              let legacy = try? JSONDecoder().decode([LegacyConfig].self, from: data) else { return }
+        // 一次性迁移（参考 servers.migrated 模式）：旧 JSON 明文密钥 → Keychain；
+        // 迁移后 JSON 只含 id/name/kind/url，读取时从 Keychain 回填。
+        let alreadyMigrated = store.bool(forKey: Self.migratedKey)
+        self.sources = legacy.map { legacy in
+            var config = ContentSourceConfig(id: legacy.id,
+                                             name: legacy.name,
+                                             kind: legacy.kind,
+                                             url: legacy.url)
+            if alreadyMigrated {
+                config.token = SecretStore.shared.contentSecret("token", for: legacy.id) ?? ""
+                config.username = SecretStore.shared.contentSecret("username", for: legacy.id) ?? ""
+                config.password = SecretStore.shared.contentSecret("password", for: legacy.id) ?? ""
+            } else {
+                config.token = legacy.token ?? ""
+                config.username = legacy.username ?? ""
+                config.password = legacy.password ?? ""
+            }
+            return config
+        }
+        if !alreadyMigrated {
+            for source in sources { storeSecrets(source) }
+            store.set(true, forKey: Self.migratedKey)
         }
     }
 
     func add(_ config: ContentSourceConfig) {
         sources.append(config)
+        storeSecrets(config)
         persist()
     }
 
     func update(_ config: ContentSourceConfig) {
         guard let index = sources.firstIndex(where: { $0.id == config.id }) else {
             sources.append(config)
+            storeSecrets(config)
             persist()
             return
         }
         sources[index] = config
+        storeSecrets(config)
         persist()
     }
 
     func remove(_ config: ContentSourceConfig) {
         sources.removeAll { $0.id == config.id }
+        SecretStore.shared.removeContentSecrets(for: config.id)
         persist()
+    }
+
+    private func storeSecrets(_ config: ContentSourceConfig) {
+        SecretStore.shared.setContentSecrets(token: config.token,
+                                             username: config.username,
+                                             password: config.password,
+                                             for: config.id)
     }
 
     func provider(for config: ContentSourceConfig) -> ContentSourceProvider {

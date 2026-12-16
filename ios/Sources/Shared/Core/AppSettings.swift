@@ -68,6 +68,11 @@ final class AppSettings: ObservableObject {
         static let homeCarouselSource = "afusekt.settings.homeCarouselSource"
         static let traktAccessToken = "afusekt.settings.traktAccessToken"
         static let traktCalendarEnabled = "afusekt.settings.traktCalendarEnabled"
+        // B+C 返工 #9：Trakt OAuth 应用凭据（用户自己注册后填入）
+        static let traktClientID = "afusekt.settings.traktClientID"
+        static let traktClientSecret = "afusekt.settings.traktClientSecret"
+        // B+C 返工 #10：refresh token 属敏感项，入 Keychain
+        static let traktRefreshToken = "afusekt.settings.traktRefreshToken"
     }
 
     /// 片头片尾跳过（PRO 功能之一，默认开）。
@@ -203,24 +208,28 @@ final class AppSettings: ObservableObject {
 
     /// assrt.net token（免 key 可用；配置后走完整搜索/下载，strings.xml: assrt_attribution）。
     @Published var assrtToken: String {
-        didSet { defaults.set(assrtToken, forKey: Keys.assrtToken) }
+        // 返工 #10：敏感项写共享 Keychain（UserDefaults 不再落明文）。
+        didSet { Self.persistSecret(assrtToken, forKey: Keys.assrtToken) }
     }
 
     /// OpenSubtitles API key（strings.xml: online_subtitle_login_required 语义）。
     @Published var openSubtitlesApiKey: String {
-        didSet { defaults.set(openSubtitlesApiKey, forKey: Keys.openSubtitlesApiKey) }
+        // 返工 #10：敏感项写共享 Keychain（UserDefaults 不再落明文）。
+        didSet { Self.persistSecret(openSubtitlesApiKey, forKey: Keys.openSubtitlesApiKey) }
     }
 
     /// 射手网 API 密钥（strings.xml: assrt_token_error「射手网 API 密钥无效」）。
     @Published var shooterToken: String {
-        didSet { defaults.set(shooterToken, forKey: Keys.shooterToken) }
+        // 返工 #10：敏感项写共享 Keychain（UserDefaults 不再落明文）。
+        didSet { Self.persistSecret(shooterToken, forKey: Keys.shooterToken) }
     }
 
     // MARK: TMDB（Phase C C4）
 
     /// TMDB API key（v3 key 或 read token）。
     @Published var tmdbApiKey: String {
-        didSet { defaults.set(tmdbApiKey, forKey: Keys.tmdbApiKey) }
+        // 返工 #10：敏感项写共享 Keychain（UserDefaults 不再落明文）。
+        didSet { Self.persistSecret(tmdbApiKey, forKey: Keys.tmdbApiKey) }
     }
 
     /// TMDB 首页开关（strings.xml: use_tmdb_home_tip「开启后首页将展示 TMDB 热门内容」）。
@@ -237,13 +246,31 @@ final class AppSettings: ObservableObject {
 
     /// Trakt access token（设备码激活后写入；空 = 未登录）。
     @Published var traktAccessToken: String {
-        didSet { defaults.set(traktAccessToken, forKey: Keys.traktAccessToken) }
+        // 返工 #10：敏感项写共享 Keychain（UserDefaults 不再落明文）。
+        didSet { Self.persistSecret(traktAccessToken, forKey: Keys.traktAccessToken) }
     }
 
     /// Trakt 追剧日历（与聚合历史互斥语义，strings.xml:
     /// aggregate_history_navigation_tip「与 Trakt 追剧日历互斥」；默认开）。
     @Published var traktCalendarEnabled: Bool {
         didSet { defaults.set(traktCalendarEnabled, forKey: Keys.traktCalendarEnabled) }
+    }
+
+    /// Trakt OAuth client id（返工 #9：用户自行注册 trakt.tv/api/apps 后填入；
+    /// 未填时设备码登录按钮禁用）。
+    @Published var traktClientID: String {
+        didSet { defaults.set(traktClientID, forKey: Keys.traktClientID) }
+    }
+
+    /// Trakt OAuth client secret（同上；公开仓库不放默认值）。
+    @Published var traktClientSecret: String {
+        didSet { defaults.set(traktClientSecret, forKey: Keys.traktClientSecret) }
+    }
+
+    /// Trakt refresh token（设备码激活后随 access token 一起入 Keychain；
+    /// 刷新流留 Phase D）。
+    @Published var traktRefreshToken: String {
+        didSet { Self.persistSecret(traktRefreshToken, forKey: Keys.traktRefreshToken) }
     }
 
     init(defaults: UserDefaults? = nil) {
@@ -289,10 +316,6 @@ final class AppSettings: ObservableObject {
         self.ignoredCertificateHosts = Self.string(Keys.ignoredCertificateHosts, in: suite) ?? ""
 
         self.onlineSubtitleEnabled = Self.bool(Keys.onlineSubtitleEnabled, in: suite, fallback: true)
-        self.assrtToken = Self.string(Keys.assrtToken, in: suite) ?? ""
-        self.openSubtitlesApiKey = Self.string(Keys.openSubtitlesApiKey, in: suite) ?? ""
-        self.shooterToken = Self.string(Keys.shooterToken, in: suite) ?? ""
-        self.tmdbApiKey = Self.string(Keys.tmdbApiKey, in: suite) ?? ""
         self.useTmdbHome = Self.bool(Keys.useTmdbHome, in: suite, fallback: false)
         if let raw = Self.string(Keys.homeCarouselSource, in: suite),
            let source = HomeCarouselSource(rawValue: raw) {
@@ -300,8 +323,43 @@ final class AppSettings: ObservableObject {
         } else {
             self.homeCarouselSource = .mediaServer
         }
-        self.traktAccessToken = Self.string(Keys.traktAccessToken, in: suite) ?? ""
         self.traktCalendarEnabled = Self.bool(Keys.traktCalendarEnabled, in: suite, fallback: true)
+        self.traktClientID = Self.string(Keys.traktClientID, in: suite) ?? ""
+        self.traktClientSecret = Self.string(Keys.traktClientSecret, in: suite) ?? ""
+
+        // 返工 #10：敏感项从 Keychain 读；缺失时回读旧 UserDefaults 键
+        // 一次性迁移（迁移后即写入 Keychain）。静态实现——init 两阶段初始化
+        // 要求全部属性就位后才能用 self 调实例方法。
+        self.assrtToken = Self.loadSecret(Keys.assrtToken, in: suite)
+        self.openSubtitlesApiKey = Self.loadSecret(Keys.openSubtitlesApiKey, in: suite)
+        self.shooterToken = Self.loadSecret(Keys.shooterToken, in: suite)
+        self.tmdbApiKey = Self.loadSecret(Keys.tmdbApiKey, in: suite)
+        self.traktAccessToken = Self.loadSecret(Keys.traktAccessToken, in: suite)
+        self.traktRefreshToken = Self.loadSecret(Keys.traktRefreshToken, in: suite)
+    }
+
+    // MARK: 敏感项 Keychain 读写（返工 #10）
+
+    /// 读敏感设置：Keychain 优先；缺失时回读旧 UserDefaults 键并迁移入 Keychain。
+    private static func loadSecret(_ key: String, in suite: UserDefaults) -> String {
+        if let value = SecretStore.shared.get(service: SecretStore.Service.settings, account: key) {
+            return value
+        }
+        if let legacy = Self.string(key, in: suite) {
+            SecretStore.shared.set(legacy, service: SecretStore.Service.settings, account: key)
+            suite.removeObject(forKey: key)
+            return legacy
+        }
+        return ""
+    }
+
+    /// 写敏感设置：只进 Keychain（UserDefaults 不落明文）。
+    private static func persistSecret(_ value: String, forKey key: String) {
+        if value.isEmpty {
+            SecretStore.shared.remove(service: SecretStore.Service.settings, account: key)
+        } else {
+            SecretStore.shared.set(value, service: SecretStore.Service.settings, account: key)
+        }
     }
 
     // MARK: 读取兼容（App Group 缺键时回读旧版 .standard）

@@ -697,11 +697,12 @@ struct DetailView: View {
     }
 
     private func downloadItem() {
-        guard let client = appState.makeClient(),
-              let url = client.streamingURL(itemID: item.id) else { return }
-        DownloadManager.shared.enqueue(itemID: item.id,
-                                       name: displayedItem.name,
-                                       url: url)
+        // 返工 #4：下载 URL 由 DownloadManager 现拼（Emby 原文件流）。
+        guard DownloadManager.shared.enqueue(itemID: item.id,
+                                             name: displayedItem.name) != nil else {
+            actionMessage = "缺少服务器配置"
+            return
+        }
         actionMessage = "已加入下载队列"
     }
 

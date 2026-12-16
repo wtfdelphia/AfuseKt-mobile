@@ -91,6 +91,10 @@ struct DanmakuOverlay: View {
 
     @ObservedObject private var settings = AppSettings.shared
 
+    /// 屏蔽词预处理结果（返工 #16：split/trim 移到设置变化时做一次，
+    /// 渲染循环不再每帧解析）。
+    @State private var blockWords: [String] = []
+
     var body: some View {
         if !comments.isEmpty && settings.danmakuEnabled {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
@@ -99,7 +103,18 @@ struct DanmakuOverlay: View {
                 }
             }
             .allowsHitTesting(false)
+            .onAppear { blockWords = Self.parseBlockWords(settings.danmakuBlockWords) }
+            .onChange(of: settings.danmakuBlockWords) { newValue in
+                blockWords = Self.parseBlockWords(newValue)
+            }
         }
+    }
+
+    /// 屏蔽词解析（逗号分隔 + trim + 去空）。
+    private static func parseBlockWords(_ raw: String) -> [String] {
+        raw.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
     }
 
     private func render(at time: Double, in size: CGSize, context: inout GraphicsContext) {
@@ -110,17 +125,12 @@ struct DanmakuOverlay: View {
         // 滚动速度：1x 时约 8 秒横穿屏幕。
         let pixelsPerSecond = max(40, size.width / 8.0) * max(0.2, settings.danmakuSpeed)
 
-        let blockWords = settings.danmakuBlockWords
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-
-        var filtered = Array(comments.prefix(DanmakuStore.renderLimit))
-        if !blockWords.isEmpty {
-            filtered = filtered.filter { comment in
-                !blockWords.contains { comment.text.contains($0) }
-            }
+        // 返工 #16：先按屏蔽词过滤、再截 renderLimit（旧实现顺序反了——
+        // 截断后的条目里再过滤会让实际渲染数不足上限）。
+        let filtered = comments.filter { comment in
+            blockWords.isEmpty || !blockWords.contains { comment.text.contains($0) }
         }
+        .prefix(DanmakuStore.renderLimit)
         // 顶部弹幕开关：关时顶部弹幕按普通滚动处理（简单可靠，避免双布局）。
         let showTop = settings.danmakuShowTop
 

@@ -10,7 +10,7 @@ struct EmbyServerConfig: Codable, Identifiable, Equatable {
     var port: Int
     var useHTTPS: Bool
     var username: String
-    /// AccessToken：存共享 Keychain（EmbyTokenStore），不再进 UserDefaults JSON；
+    /// AccessToken：存共享 Keychain（SecretStore），不再进 UserDefaults JSON；
     /// EmbyClient.init 在为空时从 Keychain 回填。
     var accessToken: String = ""
     var userID: String

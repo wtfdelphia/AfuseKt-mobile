@@ -45,17 +45,25 @@ final class EmbyClient {
     private let session: URLSession
     private let deviceID: String
 
-    init(config: EmbyServerConfig, session: URLSession = .shared) {
-        // AccessToken 存共享 Keychain（EmbyTokenStore，审核返工 #3）：
+    init(config: EmbyServerConfig, session: URLSession? = nil) {
+        // AccessToken 存共享 Keychain（SecretStore，Phase A 返工 #3）：
         // 服务器 JSON 不再持久化 token，为空时在此回填——
         // AppState.makeClient / TVHomeView / 设置页等所有构造路径统一受益。
         var resolved = config
         if resolved.accessToken.isEmpty,
-           let token = EmbyTokenStore.shared.token(for: resolved.id) {
+           let token = SecretStore.shared.token(for: resolved.id) {
             resolved.accessToken = token
         }
         self.config = resolved
-        self.session = session
+        // 返工 #17：忽略证书域名列表非空时走带 delegate 的专用 session
+        //（didReceive challenge 放行列表内 host）；否则沿用 .shared。
+        if let session {
+            self.session = session
+        } else if !Self.ignoredCertificateHostPatterns().isEmpty {
+            self.session = Self.certificateSession
+        } else {
+            self.session = .shared
+        }
         if let cached = UserDefaults.standard.string(forKey: Self.deviceIDKey) {
             self.deviceID = cached
         } else {
@@ -353,6 +361,40 @@ final class EmbyClient {
         return components?.url
     }
 
+    /// 下载源地址（返工 #4）：Emby 原文件流——Videos/{id}/stream?static=true
+    /// 不做转码，下载到的就是原始文件；播放仍走 streamingURL 的 HLS。
+    /// DownloadManager 重试 / 重新发起时现拼（带当前 token 与生效线路），
+    /// 下载记录里不再出现 api_key。
+    func downloadURL(itemID: String) -> URL? {
+        var components = URLComponents(
+            url: config.effectiveBaseURL.appendingPathComponent("emby/Videos/\(itemID)/stream"),
+            resolvingAgainstBaseURL: false)
+        components?.queryItems = [
+            URLQueryItem(name: "static", value: "true"),
+            URLQueryItem(name: "api_key", value: config.accessToken),
+        ]
+        return components?.url
+    }
+
+    // MARK: 证书忽略（返工 #17）
+
+    /// 忽略证书域名列表（逗号分隔，支持 *.domain 通配）。
+    /// internal（非 private）：同文件 IgnoredCertificateDelegate 需访问。
+    static func ignoredCertificateHostPatterns() -> [String] {
+        AppSettings.shared.ignoredCertificateHosts
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            .filter { !$0.isEmpty }
+    }
+
+    /// 专用 session（懒加载单例；URLSession 持有 delegate 强引用）。
+    private static let certificateSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        return URLSession(configuration: configuration,
+                          delegate: IgnoredCertificateDelegate(),
+                          delegateQueue: nil)
+    }()
+
     // MARK: 写操作（定制点 4）
 
     /// 把 RemoteSearch 结果写回 Emby：POST /emby/Items/{id}/RemoteSearch/Apply。
@@ -486,5 +528,35 @@ final class EmbyClient {
                            path: "emby/Playlists/\(playlistID)/Items",
                            body: try encoded(PlaylistItemsPayload(ids: itemIDs)))
         return playlistID
+    }
+}
+
+// MARK: - 证书忽略 delegate（B+C 返工 #17）
+
+/// 对 AppSettings.ignoredCertificateHosts 列表内的 host 放行 TLS 挑战：
+/// - 精确匹配：host == pattern；
+/// - 通配 *.domain：匹配 .domain 后缀（含其全部子域）。
+/// 列表读的是实时设置，改设置即生效（session 本身懒加载复用）。
+private final class IgnoredCertificateDelegate: NSObject, URLSessionDelegate {
+    func urlSession(_ session: URLSession,
+                    didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard let host = challenge.protectionSpace.host else {
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        let lowered = host.lowercased()
+        let matches = EmbyClient.ignoredCertificateHostPatterns().contains { pattern in
+            if pattern.hasPrefix("*.") {
+                // "*.domain" → ".domain" 后缀匹配。
+                return lowered.hasSuffix(String(pattern.dropFirst(1)))
+            }
+            return lowered == pattern
+        }
+        if matches, let trust = challenge.protectionSpace.serverTrust {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        } else {
+            completionHandler(.performDefaultHandling, nil)
+        }
     }
 }
