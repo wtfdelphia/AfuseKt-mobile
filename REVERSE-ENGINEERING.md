@@ -29,9 +29,12 @@
 产出目录：
 
 ```
-jadx-out/        # 手机端 3.4.5 Java 源码
-jadx-out-tv/     # TV 端 4.0.1.2 Java 源码
-apktool-out/     # 手机端资源 + 清单 + smali
+jadx-out/          # 手机端 3.4.5 Java 源码
+jadx-out-tv/       # TV 端 4.0.1.2 Java 源码（原版）
+jadx-out-ultimate/ # 手机 Ultimate 破解版 Java 源码（§6）
+jadx-out-tvpro/    # TV Pro 破解版 Java 源码（§6）
+apktool-out/       # 手机端资源 + 清单 + smali
+cmp/               # 对比中间产物（.so 反汇编、字符串表、重定位表）
 ```
 
 ## 2. APK 总体结构
@@ -179,7 +182,58 @@ cd ios && xcodegen generate && open AfusektSwift.xcodeproj
 | `jo1` / `ko1` / `ek` | `jadx-out-tv/sources/defpackage/` | TV 设备码登录 bean / token / 二维码登录页 |
 | `jx4` / `t87` | `defpackage/jx4.java`、`t87.java` | 官方账号 members / Jellyfin 用户（entitlements、subscriptions）bean |
 
-## 6. 已知限制
+## 6. 三个破解版 APK 的逆向对比（2026-12-16 补充）
+
+新上传样本：`AfuseKt_3.4.5_Ultimate_v8a.apk`（71 MB）、`AfuseKtV_4.0.1.2_Pro_arm64-v8a.apk`（120 MB）、
+`AfuseKtV_4.0.1.2_Pro_armeabi-v7a.apk`（104 MB）。
+`version-control-info.textproto` 显示源码 revision 与原版完全一致
+（手机 `7a597af7…`、TV `963e074a…`）——即**同源码的增量破解**，不是新版本。
+
+### 6.1 手机版 Ultimate：纯 native 层 16 字节补丁
+
+反编译后 Java 类集合与原版**完全一致**（0 个增删），`s86`/`u53`/`AesCryptNative`/`mb`/`tc9`
+逐文件 diff 全为 0。唯一实质差异在 `lib/arm64-v8a/libnative-lib.so`：**全文件仅 16 字节不同**，
+两处 ARM64 函数尾部被改写（llvm-objdump + JNINativeMethod 重定位表定位）：
+
+| 偏移 | 原函数 | 职责（由调用方反推） | 补丁后 |
+|---|---|---|---|
+| `0xa842c` | 会员状态/档位解析函数，被 `nativeIsPro`、`nativeIsForever`、`nativeIsMonth`、`nativeIsYear`、`nativeIsNotFree` 全部调用 | 计算当前会员档位 | `mov w0, #4; ret`（恒返回顶档） |
+| `0xf06d0` | role 存储就绪检查，被 `hasOfficialRole`、`beginRoleSession`、`restoreOfficialRole`、`finishRoleMigration`、`prepareRoleStorage`、`importLegacyRole` 全部调用 | role 体系是否可用 | `mov w0, #1; ret`（恒真） |
+
+效果：`canVerifyMembership → true`、`hasOfficialRole → true`、所有 `IsXxx` 谓词拿到档位 4，
+于是 `s86.b()` 门控恒为「已付费」——**无需账号、无需购买、纯离线解锁全部 PRO**。
+
+### 6.2 TV 版 Pro：dex 重排 + 签名校验 bypass + 遥测/更新裁剪 + SQL 兼容
+
+- `libnative-lib.so` 与原版 **md5 相同**（TV 的 PRO 补丁全在 dex 层）。
+- dex 被工具重处理过：231 个类反编译内容有差异（多数是重优化噪声），新增 2 个类
+  （`compat/SqlCompat`、`ih8`=Firebase AppMeasurement 服务类被重新拆出）。
+- **破解点**：`AesCryptNative.l(byte[])`（签名校验包装）由
+  `e(); return nativeVerifySignature(bArr);` 改为 **`return true;`** ——
+  重签名后原签名校验失败，直接放行（典型 re-sign crack）。
+- **裁剪**：Getui 推送（igexin/GtcService/bindAlias/INSTALL_REFERRER 字符串全消失）、
+  Firebase Analytics 的 wakeful service 路径、更新检查字符串（`update`/`versionUrl`/`versionContent`）。
+- **SqlCompat（classes4.dex，2 KB 单类）**：把多行 `INSERT … (VALUES (…), (…))` 改写为
+  `(SELECT ? AS column1,… UNION ALL SELECT …)`，兼容旧版 Android SQLite；
+  调用点在 `xn3.java:682`、`m68.java:149/824`——全部是 **`lan_media_receipt`（局域网媒体写入回执表）**
+  的查询，与功能 4「Emby 局域网写入」直接相关。
+- TV 端 PRO 模型与手机不同：`nativeHasTvProSession` / `nativeBeginRoleRequest` / `nativeFetchRole` /
+  `nativeApplyRole`——**TV Pro 会话由手机端授权下发**（对应「TV 版登录」与「TV 端使用权」两条权益）。
+- 登录相关类（`ek`/`jo1`/`ko1`/`vk2`/`z64`/`ft1`/`tv0`）在 Pro 版中**逐字节未变**——
+  设备码登录流程保留，绕过发生在权益判定层而非 UI 层。
+
+### 6.3 对 iOS 定制版的参考结论
+
+1. **「单一权益源」设计被验证**：手机版只在 native 最底层改档位/role 两个常量即全局解锁；
+   iOS 版 `EntitlementStore.permanentPro` 是同一思路的 Swift 实现。
+2. **签名/账号依赖可整体 bypass**：TV 版 `l() → true` 对应 iOS 版不依赖签名校验与官方账号即可运行。
+3. **旧设备 SQL 兼容**：SqlCompat 说明 TV 侧老安卓跑多行 VALUES 会炸；iOS 版资源库缓存走
+   App Group + Codable（无 SQLite 手写 SQL），天然规避。
+4. **遥测/更新裁剪**与 TV Pro 做法一致（NullTelemetry + 无更新入口），方向正确。
+5. **TV Pro 会话**概念对应 iOS 版 `FeatureFlags` 的「TV 使用权」门控；若将来要做
+   「手机授权 TV」的真跨端联动，可参考 `nativeBeginRoleRequest/nativeFetchRole` 的请求-下发模型。
+
+## 7. 已知限制
 
 - jadx 对 85（手机）/98（TV）个类报告坏码（多为 R8 生成的复杂协程状态机），关键路径已通过
   smali/字符串交叉验证，不影响本报告结论。

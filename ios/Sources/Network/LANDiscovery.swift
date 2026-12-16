@@ -19,13 +19,13 @@ final class LANDiscovery: NSObject, ObservableObject {
     private static let domain = "local"
     private static let resolveTimeout: TimeInterval = 8
 
-    private var browser: NSNetServiceBrowser?
+    private var browser: NetServiceBrowser?
 
     func start() {
         stop()
         servers = []
         isSearching = true
-        let netServiceBrowser = NSNetServiceBrowser()
+        let netServiceBrowser = NetServiceBrowser()
         netServiceBrowser.delegate = self
         netServiceBrowser.searchForServices(ofType: Self.serviceType, inDomain: Self.domain)
         browser = netServiceBrowser
@@ -47,16 +47,16 @@ final class LANDiscovery: NSObject, ObservableObject {
     }
 }
 
-extension LANDiscovery: NSNetServiceBrowserDelegate {
-    func netServiceBrowser(_ netServiceBrowser: NSNetServiceBrowser,
-                           didFind netService: NSNetService,
+extension LANDiscovery: NetServiceBrowserDelegate {
+    func netServiceBrowser(_ netServiceBrowser: NetServiceBrowser,
+                           didFind netService: NetService,
                            more: Bool) {
         netService.delegate = self
         netService.resolve(withTimeout: Self.resolveTimeout)
     }
 
-    func netServiceBrowser(_ netServiceBrowser: NSNetServiceBrowser,
-                           didRemove netService: NSNetService,
+    func netServiceBrowser(_ netServiceBrowser: NetServiceBrowser,
+                           didRemove netService: NetService,
                            more: Bool) {
         let removed = DiscoveredServer(name: Self.cleanName(netService.name),
                                        host: netService.hostName ?? "",
@@ -66,11 +66,11 @@ extension LANDiscovery: NSNetServiceBrowserDelegate {
         }
     }
 
-    func netServiceBrowserDidStopSearch(_ netServiceBrowser: NSNetServiceBrowser) {
+    func netServiceBrowserDidStopSearch(_ netServiceBrowser: NetServiceBrowser) {
         DispatchQueue.main.async { self.isSearching = false }
     }
 
-    func netServiceBrowser(_ netServiceBrowser: NSNetServiceBrowser,
+    func netServiceBrowser(_ netServiceBrowser: NetServiceBrowser,
                            didNotSearch errorDict: [String: NSNumber]) {
         DispatchQueue.main.async { self.isSearching = false }
     }
@@ -80,15 +80,15 @@ extension LANDiscovery: NSNetServiceBrowserDelegate {
     }
 }
 
-extension LANDiscovery: NSNetServiceDelegate {
-    func netServiceDidResolveAddress(_ sender: NSNetService) {
+extension LANDiscovery: NetServiceDelegate {
+    func netServiceDidResolveAddress(_ sender: NetService) {
         guard let hostName = sender.hostName, !hostName.isEmpty else { return }
         publish(DiscoveredServer(name: Self.cleanName(sender.name),
                                  host: hostName,
                                  port: sender.port))
     }
 
-    func netService(_ sender: NSNetService, didNotResolve errorDict: [String: NSNumber]) {
+    func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
         // 解析失败：该服务忽略，等用户手动输入兜底。
     }
 }

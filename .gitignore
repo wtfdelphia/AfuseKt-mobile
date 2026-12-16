@@ -8,8 +8,9 @@ apktool-out/
 .cache/
 *.log
 
-# TV 版样本 APK 119 MB，超过 GitHub 单文件 100 MB 上限，不入库
-# （需要时从 https://github.com/AttemptD/AfuseKtV-release/releases/download/AfuseKtV-4.0.1.2/AfusektV-armRelease_4.0.1.2.apk 下载）
-AfusektV-armRelease_4.0.1.2.apk
+# 超过 GitHub 单文件 100 MiB 上限的样本 APK，不入库
+# （需要时从上游 release 或下方地址重新下载）
+AfusektV-armRelease_4.0.1.2.apk            # TV 原版 arm（119 MB）
+AfuseKtV_4.0.1.2_Pro_arm64-v8a.apk         # TV Pro 破解版 arm64（120 MB）
 
-.DS_Store
+.DS_Storecmp/
