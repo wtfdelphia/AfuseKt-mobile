@@ -126,9 +126,8 @@ open AfusektSwift.xcodeproj
 
 已知坑 / 后续：
 
-- macOS arm64 标准池容量紧张时排队可达 ~10 分钟；`macos-latest-large`
-  大容量池需要账户 spending limit 支持（当前 billing 报 payment/limit 问题，
-  开通后可切换免排队）。
+- macOS arm64 标准池容量紧张时排队可达 ~10 分钟；**坚持标准池**，
+  不切 `macos-latest-large` 大容量池（按倍率计费）。
 - 未签名 .ipa 不含 App Group entitlement 的签名绑定，自签时要用支持重写
   entitlements 的工具（Sideloadly/AltStore 均可），否则 iOS ↔ tvOS 的
   App Group 配置同步不生效。

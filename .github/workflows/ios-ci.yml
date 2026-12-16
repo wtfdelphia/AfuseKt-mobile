@@ -14,8 +14,8 @@ name: iOS CI
 #   - concurrency 仅 PR 取消进行中的 run（push 的结果不被下一次 push 顶掉）；
 #   - paths 过滤：只改 README/APK/逆向文档不触发 CI。
 #
-# 注：macos-latest-large 大容量池需账户 spending limit 支持（当前 billing
-#     报 payment/limit 问题，开通后可切换免排队）。
+# 注：坚持标准池（macos-15），不用 macos-latest-large 大容量池——后者按
+#     倍率计费。排队忙时由 concurrency/paths 过滤控制占用，不花钱解决。
 
 on:
   push:
