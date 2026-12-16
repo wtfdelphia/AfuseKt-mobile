@@ -208,3 +208,128 @@ final class TraktClient {
         return (data, status)
     }
 }
+
+// MARK: - G16 Trakt 推送 / 评分（batch4）
+
+/// Trakt 外部 ID（G16）：EmbyProviderIds → Trakt ids 字典。
+/// tmdb / tvdb 在 Trakt 侧是数字；imdb 保留「tt…」前缀。
+struct TraktItemIDs {
+    var tmdb: Int?
+    var imdb: String?
+    var tvdb: Int?
+
+    init(imdb: String? = nil, tmdb: Int? = nil, tvdb: Int? = nil) {
+        self.imdb = imdb
+        self.tmdb = tmdb
+        self.tvdb = tvdb
+    }
+
+    /// 从 Emby 条目 ProviderIds 构建（数字解析失败按缺失处理）。
+    init(providerIds: EmbyProviderIds?) {
+        self.imdb = providerIds?.imdb
+        self.tmdb = providerIds?.tmdb.flatMap(Int.init)
+        self.tvdb = providerIds?.tvdb.flatMap(Int.init)
+    }
+
+    var isEmpty: Bool {
+        tmdb == nil && (imdb ?? "").isEmpty && tvdb == nil
+    }
+}
+
+extension TraktClient {
+    /// 推送观看历史（G16：POST /sync/history）。
+    /// - Movie / 其他：movies + 外部 id（ProviderIds 缺失时 /search 按标题+年份兜底）；
+    /// - Episode：episodes + show id + season/episode 号。
+    /// 幂等：Trakt 服务端去重，重复推送安全。
+    @discardableResult
+    func pushHistory(item: EmbyItem) async throws -> Bool {
+        guard !accessToken.isEmpty else { throw EmbyError.transport("Trakt 未登录") }
+        if item.type == "Episode" {
+            // episodes：Trakt 接受 show 级 id + season/number；
+            // 剧集条目自身的 ProviderIds 也先试（Emby 集级 id 同样可解析）。
+            var ids = TraktItemIDs(providerIds: item.providerIds)
+            if ids.isEmpty {
+                let query = item.seriesName ?? item.name
+                ids = (try? await searchIDs(type: "show", query: query, year: item.productionYear)) ?? ids
+            }
+            guard !ids.isEmpty else {
+                throw EmbyError.transport("无可用 ID（ProviderIds 缺失且搜索未命中）")
+            }
+            var entry: [String: Any] = ["ids": idsJSON(ids)]
+            if let season = item.seasonNumber { entry["season"] = season }
+            if let number = item.episodeNumber { entry["number"] = number }
+            return try await apiPost("/sync/history", body: ["episodes": [entry]])
+        }
+        var ids = TraktItemIDs(providerIds: item.providerIds)
+        if ids.isEmpty {
+            ids = (try? await searchIDs(type: "movie", query: item.name, year: item.productionYear)) ?? ids
+        }
+        guard !ids.isEmpty else {
+            throw EmbyError.transport("无可用 ID（ProviderIds 缺失且搜索未命中）")
+        }
+        let entry: [String: Any] = ["ids": idsJSON(ids)]
+        return try await apiPost("/sync/history", body: ["movies": [entry]])
+    }
+
+    /// 推送评分（G16：POST /sync/ratings，1–10）。
+    /// contentType 传 Trakt body 键："movies" / "shows" / "episodes"。
+    @discardableResult
+    func pushRating(contentType: String, ids: TraktItemIDs, rating: Int) async throws -> Bool {
+        guard !accessToken.isEmpty else { throw EmbyError.transport("Trakt 未登录") }
+        guard (1...10).contains(rating) else { throw EmbyError.transport("评分需在 1–10") }
+        let body: [String: Any] = [contentType: [["ids": idsJSON(ids), "rating": rating]]]
+        return try await apiPost("/sync/ratings", body: body)
+    }
+
+    /// /search/{type} 匹配（ProviderIds 缺失兜底）：取第一条结果的 ids。
+    func searchIDs(type: String, query: String, year: Int?) async throws -> TraktItemIDs? {
+        guard !accessToken.isEmpty, !query.isEmpty else { return nil }
+        var components = URLComponents(string: "\(Self.apiBase)/search/\(type)")
+        components?.queryItems = [
+            URLQueryItem(name: "query", value: query),
+            URLQueryItem(name: "year", value: year.map(String.init)),
+            URLQueryItem(name: "limit", value: "5"),
+        ]
+        guard let url = components?.url else { return nil }
+        let data = try await authedGet(url)
+        guard let array = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              let first = array.first else { return nil }
+        let refKey = (type == "movie") ? "movie" : (type == "episode" ? "episode" : "show")
+        guard let ref = first[refKey] as? [String: Any],
+              let ids = ref["ids"] as? [String: Any] else { return nil }
+        return TraktItemIDs(imdb: ids["imdb"] as? String,
+                            tmdb: (ids["tmdb"] as? NSNumber)?.intValue,
+                            tvdb: (ids["tvdb"] as? NSNumber)?.intValue)
+    }
+
+    // MARK: 内部
+
+    /// ids → JSONSerialization 字典（G16 踩坑预警：嵌套 body 用
+    /// JSONSerialization 组 [String: Any] 再编码，不碰 Codable 嵌套）。
+    private func idsJSON(_ ids: TraktItemIDs) -> [String: Any] {
+        var dict: [String: Any] = [:]
+        if let tmdb = ids.tmdb { dict["tmdb"] = tmdb }
+        if let imdb = ids.imdb, !imdb.isEmpty { dict["imdb"] = imdb }
+        if let tvdb = ids.tvdb { dict["tvdb"] = tvdb }
+        return dict
+    }
+
+    /// POST /sync/*（trakt 认证头 + JSONSerialization body）。
+    private func apiPost(_ path: String, body: [String: Any]) async throws -> Bool {
+        guard let url = URL(string: "\(Self.apiBase)\(path)") else { throw EmbyError.badURL }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("trakt-v2", forHTTPHeaderField: "trakt-api-version")
+        request.setValue(clientID, forHTTPHeaderField: "trakt-api-key")
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+        guard (200..<300).contains(status) else {
+            throw EmbyError.http(status: status,
+                                 body: String(data: data.prefix(160), encoding: .utf8) ?? "")
+        }
+        return true
+    }
+}

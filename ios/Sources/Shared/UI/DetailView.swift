@@ -42,6 +42,12 @@ struct DetailView: View {
     @State private var showDeleteConfirm = false
     @State private var showDanmakuImporter = false
 
+    // batch4 G16：Trakt 推送 / 评分
+    @State private var showTraktRating = false
+    // batch4 G18：库级刷新模式面板（文件夹类条目）
+    @State private var showRefreshSheet = false
+    @State private var refreshInitialMode: LibraryRefreshMode = .rescan
+
     // Phase C：在线字幕（C3）/ 一键获取详情（C4 TMDB）
     @State private var showSubtitleSearch = false
     @State private var showTmdbFetchConfirm = false
@@ -56,7 +62,9 @@ struct DetailView: View {
     /// 本详情页客户端（G2）：server 非 nil 时构建对应服务器客户端，
     /// 否则维持现状走当前服务器（appState.makeClient）。
     private var embyClient: EmbyClient? {
-        server.map { EmbyClient(config: $0) } ?? embyClient
+        // batch4 修复：原实现 `?? embyClient` 自引用（server 为 nil 时无限递归）
+        // ——回落改走 appState.makeClient()（当前服务器 + 401 回调注入）。
+        server.map { EmbyClient(config: $0) } ?? appState.makeClient()
     }
 
     /// 电视剧季度列表（children 中的 Season）。
@@ -129,6 +137,13 @@ struct DetailView: View {
         }
         .sheet(isPresented: $showTmdbFetchConfirm) { tmdbFetchSheet }
         .sheet(isPresented: $showEditSheet) { editSheet }
+        .sheet(isPresented: $showTraktRating) { traktRatingSheet }
+        .sheet(isPresented: $showRefreshSheet) {
+            LibraryRefreshModeSheet(itemName: displayedItem.name,
+                                    initialMode: refreshInitialMode) { mode in
+                enqueueRefresh(mode)
+            }
+        }
         .confirmationDialog("删除条目", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
             Button("删除「\(displayedItem.name)」", role: .destructive) { deleteItem() }
             Button("取消", role: .cancel) {}
@@ -468,6 +483,27 @@ struct DetailView: View {
             }
             .font(.footnote)
 
+            // G18 库级刷新（文件夹类条目：剧集/季/合集/目录）。
+            if isFolderLike {
+                Button {
+                    refreshInitialMode = .metadata
+                    showRefreshSheet = true
+                } label: {
+                    Label("刷新元数据", systemImage: "arrow.clockwise")
+                }
+                .font(.footnote)
+                .disabled(busyAction != nil)
+
+                Button {
+                    refreshInitialMode = .rescan
+                    showRefreshSheet = true
+                } label: {
+                    Label("扫描媒体库文件", systemImage: "doc.text.magnifyingglass")
+                }
+                .font(.footnote)
+                .disabled(busyAction != nil)
+            }
+
             // 发送到 TV（G4：LAN 通道优先，兜底播放列表「来自 iPhone」）。
             Button {
                 sendToTV()
@@ -479,6 +515,33 @@ struct DetailView: View {
             }
             .font(.footnote)
             .disabled(busyAction != nil)
+
+            // Trakt 同步（G16；strings.xml: vip_feature_sync_trakt
+            // 「Trakt 同步：同步观看历史与播放进度。」）。未登录时给引导提示。
+            if !appSettings.traktAccessToken.isEmpty {
+                Button {
+                    pushTraktHistory()
+                } label: {
+                    HStack {
+                        if busyAction == "正在推送到 Trakt…" { ProgressView() }
+                        Label("推送到 Trakt", systemImage: "arrow.up.forward.app")
+                    }
+                }
+                .font(.footnote)
+                .disabled(busyAction != nil)
+
+                Button {
+                    showTraktRating = true
+                } label: {
+                    Label("Trakt 评分", systemImage: "star")
+                }
+                .font(.footnote)
+                .disabled(busyAction != nil || !appSettings.traktRatingSyncEnabled)
+            } else {
+                Text("未检测到有效的 Trakt 登录。请先在设置页 Trakt 分节登录（设备码激活）。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
 
             // 一键获取详情（Phase C C4：TMDB 匹配 → 回填建议 → 确认后写回 Emby）。
             Button {
@@ -866,6 +929,135 @@ struct DetailView: View {
                 actionMessage = "删除失败（可能需要服务器删除权限）"
             }
         }
+    }
+
+    // MARK: Trakt 推送 / 评分（batch4 G16）
+
+    /// Trakt /sync body 键（Episode→episodes / Series→shows / 其余→movies）。
+    private var traktSyncKey: String {
+        switch displayedItem.type {
+        case "Episode": return "episodes"
+        case "Series": return "shows"
+        default: return "movies"
+        }
+    }
+
+    /// 搜索用 Trakt 类型（episodes 无独立搜索——按剧集名搜 show）。
+    private var traktSearchType: String {
+        switch displayedItem.type {
+        case "Episode", "Series": return "show"
+        default: return "movie"
+        }
+    }
+
+    /// 判定文件夹类条目（G18 刷新入口可见性）。
+    private var isFolderLike: Bool {
+        ["Series", "Season", "BoxSet", "Collection", "Folder", "MusicAlbum",
+         "MovieSet", "Playlist"].contains(displayedItem.type ?? "")
+    }
+
+    /// 解析 Trakt ids：ProviderIds 优先；缺失时按标题（Episode 用 SeriesName 兜底）搜索。
+    private func resolveTraktIDs() async -> TraktItemIDs {
+        let own = TraktItemIDs(providerIds: displayedItem.providerIds)
+        if !own.isEmpty { return own }
+        let trakt = TraktClient(accessToken: appSettings.traktAccessToken)
+        let query = (displayedItem.type == "Episode")
+            ? (displayedItem.seriesName ?? displayedItem.name)
+            : displayedItem.name
+        let found = try? await trakt.searchIDs(type: traktSearchType,
+                                               query: query,
+                                               year: displayedItem.productionYear)
+        return found ?? own
+    }
+
+    private func pushTraktHistory() {
+        guard let _ = embyClient else { return }
+        let trakt = TraktClient(accessToken: appSettings.traktAccessToken)
+        let item = displayedItem
+        busyAction = "正在推送到 Trakt…"
+        Task {
+            let ids = await resolveTraktIDs()
+            let ok = await bridge.perform(.traktSync,
+                                          itemID: item.id,
+                                          itemName: item.name) {
+                guard !ids.isEmpty else {
+                    throw EmbyError.transport("无可用 ID（ProviderIds 缺失且搜索未命中）")
+                }
+                _ = try await trakt.pushHistory(item: item)
+                return "观看历史已推送到 Trakt"
+            }
+            busyAction = nil
+            actionMessage = ok ? "Trakt 推送成功" : "Trakt 推送失败"
+        }
+    }
+
+    private func pushTraktRating(_ rating: Int) {
+        showTraktRating = false
+        let trakt = TraktClient(accessToken: appSettings.traktAccessToken)
+        let item = displayedItem
+        let key = traktSyncKey
+        busyAction = "正在推送 Trakt 评分…"
+        Task {
+            let ids = await resolveTraktIDs()
+            let ok = await bridge.perform(.traktSync,
+                                          itemID: item.id,
+                                          itemName: item.name) {
+                guard !ids.isEmpty else { throw EmbyError.transport("无可用 ID") }
+                _ = try await trakt.pushRating(contentType: key, ids: ids, rating: rating)
+                return "评分 \(rating) 已推送到 Trakt"
+            }
+            busyAction = nil
+            actionMessage = ok ? "Trakt 评分已推送" : "Trakt 评分推送失败"
+        }
+    }
+
+    /// Trakt 评分面板（1–10；写入 /sync/ratings）。
+    private var traktRatingSheet: some View {
+        NavigationView {
+            Form {
+                Section("Trakt 评分（1–10）") {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5),
+                              spacing: 10) {
+                        ForEach(1...10, id: \.self) { value in
+                            Button {
+                                pushTraktRating(value)
+                            } label: {
+                                Text("\(value)")
+                                    .font(.body.bold())
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(Color.accentColor.opacity(0.15),
+                                                in: RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } footer: {
+                    Text("推送到 Trakt /sync/ratings；剧集条目按 show 维度评分。重复推送由 Trakt 服务端去重。")
+                }
+            }
+            .navigationTitle("Trakt 评分")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showTraktRating = false }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    /// G18 入队刷新（当前条目；服务器优先取跳转来源 server，否则当前服务）。
+    private func enqueueRefresh(_ mode: LibraryRefreshMode) {
+        guard let config = server ?? appState.serverManager.currentServer else {
+            actionMessage = "缺少服务器配置"
+            return
+        }
+        LibraryRefreshQueue.shared.enqueue(name: displayedItem.name,
+                                           itemID: displayedItem.id,
+                                           mode: mode,
+                                           config: config)
+        actionMessage = "已加入后台刷新队列"
     }
 
     private func downloadItem() {

@@ -45,6 +45,23 @@ final class DanmakuStore: ObservableObject {
         objectWillChange.send()
     }
 
+    // MARK: 在线弹幕缓存（batch4 G14）
+
+    /// 在线结果独立键前缀——不覆盖 DetailView 本地导入的弹幕文件。
+    private static let onlinePrefix = "afusekt.danmaku.online."
+
+    func onlineComments(for itemID: String) -> [DanmakuComment] {
+        guard let data = defaults.data(forKey: Self.onlinePrefix + itemID) else { return [] }
+        return (try? JSONDecoder().decode([DanmakuComment].self, from: data)) ?? []
+    }
+
+    func saveOnline(_ comments: [DanmakuComment], for itemID: String) {
+        if let data = try? JSONEncoder().encode(comments) {
+            defaults.set(data, forKey: Self.onlinePrefix + itemID)
+            objectWillChange.send()
+        }
+    }
+
     /// 导入解析：顶层数组 JSON、{"comments":[…]} JSON、或 `<d p="秒,…">文本</d>` XML。
     /// 返回 nil 表示文件无法识别。
     static func parse(data: Data) -> [DanmakuComment]? {

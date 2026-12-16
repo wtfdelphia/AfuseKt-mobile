@@ -515,6 +515,8 @@ struct WriteRecord: Codable, Identifiable {
         case deleteItem
         case playedToggle
         case sendToTV
+        case traktSync
+        case libraryRefresh
 
         var label: String {
             switch self {
@@ -529,6 +531,8 @@ struct WriteRecord: Codable, Identifiable {
             case .deleteItem: return "删除条目"
             case .playedToggle: return "观看状态"
             case .sendToTV: return "发送到 TV"
+            case .traktSync: return "Trakt 同步"
+            case .libraryRefresh: return "资源库刷新"
             }
         }
 
@@ -545,6 +549,8 @@ struct WriteRecord: Codable, Identifiable {
             case .deleteItem: return "trash"
             case .playedToggle: return "checkmark.circle"
             case .sendToTV: return "tv"
+            case .traktSync: return "arrow.up.forward.app"
+            case .libraryRefresh: return "arrow.clockwise"
             }
         }
     }

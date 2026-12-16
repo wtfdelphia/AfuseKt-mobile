@@ -297,6 +297,36 @@ final class EmbyClient {
                            path: "emby/Users/\(config.userID)/PlayedItems/\(itemID)")
     }
 
+    // MARK: 库级刷新（batch4 G18）
+
+    /// 刷新元数据 / 扫描媒体库（G18）：POST /emby/Items/{id}/Refresh。
+    /// 模式映射（best-effort——Emby 各版本 Refresh 参数漂移）：
+    /// - metadata → MetadataRefreshMode=FullRefresh（仅元数据）；
+    /// - rescan → RescanAllMetadata（重扫媒体文件）；
+    /// - fullRefresh → FullRefresh + ReplaceAllImages=True；
+    /// - diffDelete → FullRefresh + ReplaceAllMetadata=False
+    ///   （「按差异删除」的 sync_mode_tip 语义为服务端对比，此处近似）。
+    func refreshItem(itemID: String, mode: LibraryRefreshMode) async throws {
+        var query = [URLQueryItem(name: "Recursive", value: "true"),
+                     URLQueryItem(name: "MetadataRefreshMode", value: mode.metadataRefreshMode)]
+        switch mode {
+        case .metadata, .rescan:
+            break
+        case .fullRefresh:
+            query.append(URLQueryItem(name: "ReplaceAllImages", value: "True"))
+        case .diffDelete:
+            query.append(URLQueryItem(name: "ReplaceAllMetadata", value: "False"))
+        }
+        _ = try await send(method: "POST", path: "emby/Items/\(itemID)/Refresh", query: query)
+    }
+
+    /// 库级扫描：与元数据刷新共用 Refresh 端点（Recursive=true）——
+    /// PLAN §2 G18 允许两端点二选一；VirtualFolders 变体在旧版 Emby
+    /// 上端点漂移更大，统一走 Items/{id}/Refresh（队列侧对 404 降级提示）。
+    func scanLibrary(itemID: String) async throws {
+        try await refreshItem(itemID: itemID, mode: .rescan)
+    }
+
     /// 聚合搜索（PRO 功能）：电影 + 剧集 + 集，跨全库递归。
     func fetchSearchResults(term: String, limit: Int = 50) async throws -> [EmbyItem] {
         try await fetchItems(types: ["Movie", "Series", "Episode"],

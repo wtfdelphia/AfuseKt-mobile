@@ -74,6 +74,9 @@ struct PlayerView: View {
     // 上报
     @State private var lastReportedSeconds: Double = 0
 
+    // 在线弹幕（batch4 G14）：本会话命中的在线结果（缓存/请求）；空 = 回落本地导入。
+    @State private var onlineDanmaku: [DanmakuComment] = []
+
     #if os(iOS)
     @State private var videoOutput: AVPlayerItemVideoOutput?
     @State private var pipHost: PlayerLayerUIView?
@@ -196,6 +199,11 @@ struct PlayerView: View {
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
                 if !Task.isCancelled { message = nil }
             }
+            // G14 在线弹幕：换集重载（缓存优先，未命中按 API 序请求）。
+            .task(id: currentEpisode.id) {
+                onlineDanmaku = []
+                await loadOnlineDanmaku()
+            }
     }
 
     // MARK: 视频层
@@ -254,8 +262,39 @@ struct PlayerView: View {
 
     @ViewBuilder
     private var danmakuLayer: some View {
-        DanmakuOverlay(comments: danmakuStore.comments(for: currentEpisode.id)) {
+        // G14：在线弹幕优先（缓存或本会话命中），本地导入兜底。
+        let comments = onlineDanmaku.isEmpty
+            ? danmakuStore.comments(for: currentEpisode.id)
+            : onlineDanmaku
+        DanmakuOverlay(comments: comments) {
             currentSeconds()
+        }
+    }
+
+    // MARK: 在线弹幕（batch4 G14）
+
+    /// 在线弹幕加载：缓存命中直接用；否则按 AppSettings.danmakuAPIs 顺序请求，
+    /// 第一个成功即写在线缓存（独立键，不覆盖本地导入）。失败静默不打断播放。
+    private func loadOnlineDanmaku() async {
+        guard settings.danmakuEnabled else { return }
+        let sources = settings.danmakuAPIs
+        guard !sources.isEmpty else { return }
+        let cached = danmakuStore.onlineComments(for: currentEpisode.id)
+        if !cached.isEmpty {
+            onlineDanmaku = cached
+            return
+        }
+        do {
+            let result = try await DanmakuAPIService.fetch(sources: sources, item: currentEpisode)
+            guard !Task.isCancelled else { return }
+            // 上限截断（renderLimit 已有；超出部分 DanmakuOverlay 渲染时也会截）。
+            let comments = Array(result.comments.prefix(DanmakuStore.renderLimit))
+            danmakuStore.saveOnline(comments, for: currentEpisode.id)
+            onlineDanmaku = comments
+            // strings.xml: danmaku_match「从 %1$s 匹配到 %2$d 条弹幕」
+            message = "从 \(result.source.name) 匹配到 \(comments.count) 条弹幕"
+        } catch {
+            // 静默：不打断播放（PLAN §2 G14 边界）。
         }
     }
 
@@ -972,6 +1011,18 @@ struct PlayerView: View {
 
     // MARK: 上报（定制点 4 保留）
 
+    /// G16：停止播放时推送 Trakt 历史——仅进度 >80% 才推（避免误推）、
+    /// 需 traktSyncEnabled + 已登录；失败静默（详情页有手动推送入口）。
+    private func maybePushTraktHistory(seconds: Double) {
+        guard settings.traktSyncEnabled,
+              !settings.traktAccessToken.isEmpty,
+              let runtimeMinutes = currentEpisode.runTimeMinutes, runtimeMinutes > 0,
+              seconds / (Double(runtimeMinutes) * 60.0) > 0.8 else { return }
+        let trakt = TraktClient(accessToken: settings.traktAccessToken)
+        let item = currentEpisode
+        Task { _ = try? await trakt.pushHistory(item: item) }
+    }
+
     private func reportProgress(detail: String) {
         guard let client = appState.makeClient() else { return }
         let seconds = currentSeconds()
@@ -999,6 +1050,7 @@ struct PlayerView: View {
         let positionTicks = Int(seconds * 10_000_000)
         let serverID = appState.serverConfig?.id.uuidString
         WatchHistoryStore.shared.updatePosition(itemID: currentEpisode.id, serverID: serverID, seconds: seconds)
+        maybePushTraktHistory(seconds: seconds)
         Task {
             _ = await appState.bridge.perform(.playbackStop,
                                               itemID: currentEpisode.id,

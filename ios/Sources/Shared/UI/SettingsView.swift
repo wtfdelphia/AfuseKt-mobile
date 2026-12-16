@@ -527,9 +527,22 @@ struct SettingsView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     #endif
+                // batch4 G14：在线弹幕 API（URL 模板列表，优先级 = 数组序）。
+                NavigationLink {
+                    DanmakuAPIEditorView()
+                } label: {
+                    HStack {
+                        Text("弹幕API")
+                        Spacer()
+                        if !appSettings.danmakuAPIs.isEmpty {
+                            Text("\(appSettings.danmakuAPIs.count) 个")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
         } footer: {
-            Text("弹幕来自本地导入（详情页「导入弹幕」，支持 .json / .xml）；tvOS 端默认关闭。")
+            Text("弹幕来自在线 API 或本地导入（详情页「导入弹幕」，支持 .json / .xml）；在线命中优先、本地兜底；tvOS 端默认关闭。")
         }
     }
 
@@ -808,11 +821,14 @@ struct SettingsView: View {
                 }
             }
             Toggle("Trakt 追剧日历", isOn: $appSettings.traktCalendarEnabled)
+            // batch4 G16：推送开关（历史 >80% 进度停止时推送；评分走详情页入口）。
+            Toggle("Trakt 历史推送", isOn: $appSettings.traktSyncEnabled)
+            Toggle("Trakt 评分推送", isOn: $appSettings.traktRatingSyncEnabled)
             if let traktMessage {
                 Text(traktMessage).font(.footnote).foregroundStyle(.secondary)
             }
         } footer: {
-            Text("设备码激活：显示设备码 → 验证页输入 → 自动取回 token（access/refresh 均存 Keychain）；与聚合历史互斥语义见「与 Trakt 追剧日历互斥」。")
+            Text("Trakt 同步：同步观看历史与播放进度。播放进度超过 80% 停止时自动推送历史；评分在详情页推送。设备码激活：显示设备码 → 验证页输入 → 自动取回 token（access/refresh 均存 Keychain）；与聚合历史互斥语义见「与 Trakt 追剧日历互斥」。")
         }
     }
 

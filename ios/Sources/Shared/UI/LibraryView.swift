@@ -52,6 +52,8 @@ enum LibrarySortOption: String, CaseIterable, Identifiable {
 struct LibraryView: View {
     @EnvironmentObject private var appState: AppState
     @ObservedObject private var theme = ThemeStore.shared
+    /// G18 库刷新队列（串行 + 上限 10；角标与 toast 展示进度）。
+    @ObservedObject private var refreshQueue = LibraryRefreshQueue.shared
 
     @State private var facet: LibraryFacet = .movie
     @State private var layout: LibraryLayout = .grid
@@ -61,6 +63,9 @@ struct LibraryView: View {
     @State private var showFilterSheet = false
     /// 观看状态过滤（G3 长按菜单「以播放记录展示」：全部 / 仅未看）。
     @State private var unwatchedOnly = false
+    /// G18 刷新模式面板（长按菜单「扫描媒体库文件」触发）。
+    @State private var refreshTarget: EmbyItem?
+    @State private var refreshInitialMode: LibraryRefreshMode = .rescan
     #if os(iOS)
     /// G7 本地库入口（iOS only——fileImporter 选目录在 iOS 侧；
     /// tvOS 经 App Group 读扫描结果，入口在 TV 首页）。
@@ -90,6 +95,23 @@ struct LibraryView: View {
                 facetBar
                 content
             }
+            // G18 队列消息 toast（folder_refresh_* 文案；2.5s 自动消失）。
+            .overlay(alignment: .bottom) {
+                if let message = refreshQueue.lastMessage {
+                    Text(message)
+                        .font(.footnote)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.thinMaterial, in: Capsule())
+                        .padding(.bottom, 12)
+                        .task(id: message) {
+                            try? await Task.sleep(nanoseconds: 2_500_000_000)
+                            if !Task.isCancelled && refreshQueue.lastMessage == message {
+                                refreshQueue.lastMessage = nil
+                            }
+                        }
+                }
+            }
             .navigationTitle(parentItem?.name ?? "资源库")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -101,6 +123,13 @@ struct LibraryView: View {
                                    genreFilter: $genreFilter,
                                    yearOptions: yearOptions,
                                    genreOptions: genreOptions)
+            }
+            // G18 刷新模式面板（双端可用；模式选择 + sync_mode_tip 说明）。
+            .sheet(item: $refreshTarget) { target in
+                LibraryRefreshModeSheet(itemName: target.name,
+                                        initialMode: refreshInitialMode) { mode in
+                    enqueueRefresh(target, mode: mode)
+                }
             }
             #if os(iOS)
             .sheet(isPresented: $showLocalLibrary) {
@@ -207,6 +236,17 @@ struct LibraryView: View {
             }
             .accessibilityLabel("刷新")
             .disabled(isLoading)
+        }
+        // G18 队列角标：有排队/执行中的刷新任务时展示进行中数量。
+        if refreshQueue.activeCount > 0 {
+            ToolbarItem(placement: .automatic) {
+                HStack(spacing: 4) {
+                    ProgressView()
+                    Text("\(refreshQueue.activeCount)")
+                        .font(.caption)
+                }
+                .accessibilityLabel("后台刷新中")
+            }
         }
         #if os(iOS)
         // G7「本地」入口：本地库 + NFO（LocalLibraryView）。
@@ -348,6 +388,27 @@ struct LibraryView: View {
             Label(unwatchedOnly ? "显示全部" : "仅看未观看",
                   systemImage: "line.3.horizontal.decrease.circle")
         }
+        // G18 库级刷新：元数据即时入队；扫描打开模式面板（完整/差异删除）。
+        Button {
+            enqueueRefresh(item, mode: .metadata)
+        } label: {
+            Label("刷新元数据", systemImage: "arrow.clockwise")
+        }
+        Button {
+            refreshInitialMode = .rescan
+            refreshTarget = item
+        } label: {
+            Label("扫描媒体库文件", systemImage: "doc.text.magnifyingglass")
+        }
+    }
+
+    /// G18 入队刷新：服务器配置取当前服务（缺失时提示不入队）。
+    private func enqueueRefresh(_ item: EmbyItem, mode: LibraryRefreshMode) {
+        guard let config = appState.serverManager.currentServer else {
+            refreshQueue.lastMessage = "缺少服务器配置"
+            return
+        }
+        refreshQueue.enqueue(name: item.name, itemID: item.id, mode: mode, config: config)
     }
 
     /// 标记已看 / 未看（G3）：成功后本地更新对应条目（服务端持久化）。
@@ -502,5 +563,64 @@ struct LibraryRow: View {
                 .fill(Color.gray.opacity(0.25))
                 .frame(width: 48, height: 72)
         }
+    }
+}
+
+// MARK: - 刷新模式面板（batch4 G18）
+
+/// 刷新模式选择面板（LibraryView 长按菜单 / DetailView 操作区共用）。
+/// 双端可编译（Form + Picker + toolbar）；差异删除语义 footer 照抄 sync_mode_tip。
+struct LibraryRefreshModeSheet: View {
+    let itemName: String
+    @State private var mode: LibraryRefreshMode
+    let onConfirm: (LibraryRefreshMode) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    init(itemName: String,
+         initialMode: LibraryRefreshMode,
+         onConfirm: @escaping (LibraryRefreshMode) -> Void) {
+        self.itemName = itemName
+        _mode = State(initialValue: initialMode)
+        self.onConfirm = onConfirm
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section("刷新模式") {
+                    Picker("模式", selection: $mode) {
+                        ForEach(LibraryRefreshMode.allCases) { option in
+                            Text(option.label).tag(option)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } footer: {
+                    // strings.xml: sync_mode_tip（差异删除语义）/ folder_refresh_limit。
+                    Text(mode == .diffDelete
+                         ? "先通过获取当前刷新资源库的所有数据，然后与本地数据对比，根据差异删除已删除文件。优点快速，缺点可能误删除；此配置只影响手动刷新。"
+                         : "同时刷新过多文件夹容易触发网盘风控，每次最多 \(LibraryRefreshQueue.maxBatch) 个。")
+                }
+                Section {
+                    Text("「\(itemName)」将加入后台刷新队列（串行处理，进度见资源库工具栏角标；杀进程后队列丢失）。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("刷新")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("加入队列") {
+                        onConfirm(mode)
+                        dismiss()
+                    }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
     }
 }

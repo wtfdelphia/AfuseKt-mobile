@@ -155,6 +155,11 @@ final class AppSettings: ObservableObject {
         // batch3 G17 —— 应用图标 / 主题视频
         static let appIconName = "afusekt.settings.appIconName"
         static let themeVideoURL = "afusekt.settings.themeVideoURL"
+        // batch4 G16 —— Trakt 推送 / 评分
+        static let traktSyncEnabled = "afusekt.settings.traktSyncEnabled"
+        static let traktRatingSyncEnabled = "afusekt.settings.traktRatingSyncEnabled"
+        // batch4 G14 —— 在线弹幕 API
+        static let danmakuAPIs = "afusekt.settings.danmakuAPIs"
     }
 
     /// 片头片尾跳过（PRO 功能之一，默认开）。
@@ -327,6 +332,17 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(danmakuBlockWords, forKey: Keys.danmakuBlockWords) }
     }
 
+    /// 弹幕 API 列表（batch4 G14）：数组序 = 优先级
+    /// （strings.xml: danmaku_api_tip「优先级为第一个，可长按修改排序」）。
+    /// JSON 存 App Group UserDefaults；编辑器见 DanmakuAPIEditorView。
+    @Published var danmakuAPIs: [DanmakuAPISource] {
+        didSet {
+            if let data = try? JSONEncoder().encode(danmakuAPIs) {
+                defaults.set(data, forKey: Keys.danmakuAPIs)
+            }
+        }
+    }
+
     // MARK: 外观 / 资源库 / 网络（Phase B）
 
     /// 玻璃 UI 容器开关（GlassContainer 是否启用毛玻璃）。
@@ -431,6 +447,18 @@ final class AppSettings: ObservableObject {
         didSet { Self.persistSecret(traktRefreshToken, forKey: Keys.traktRefreshToken) }
     }
 
+    /// Trakt 历史推送（batch4 G16；strings.xml: vip_feature_sync_trakt
+    /// 「Trakt 同步：同步观看历史与播放进度。」）。播放进度 >80% 停止时推送，
+    /// 避免误推；默认开。
+    @Published var traktSyncEnabled: Bool {
+        didSet { defaults.set(traktSyncEnabled, forKey: Keys.traktSyncEnabled) }
+    }
+
+    /// Trakt 评分推送（batch4 G16：/sync/ratings，详情页评分入口）。
+    @Published var traktRatingSyncEnabled: Bool {
+        didSet { defaults.set(traktRatingSyncEnabled, forKey: Keys.traktRatingSyncEnabled) }
+    }
+
     init(defaults: UserDefaults? = nil) {
         let suite = defaults ?? UserDefaults(suiteName: EmbyLANWriteBridge.appGroupID) ?? .standard
         self.defaults = suite
@@ -515,6 +543,15 @@ final class AppSettings: ObservableObject {
             self.homeCarouselSource = .mediaServer
         }
         self.traktCalendarEnabled = Self.bool(Keys.traktCalendarEnabled, in: suite, fallback: true)
+        self.traktSyncEnabled = Self.bool(Keys.traktSyncEnabled, in: suite, fallback: true)
+        self.traktRatingSyncEnabled = Self.bool(Keys.traktRatingSyncEnabled, in: suite, fallback: true)
+        // G14：弹幕 API 列表存 JSON Data（缺键 = 空列表）。
+        if let data = suite.data(forKey: Keys.danmakuAPIs),
+           let sources = try? JSONDecoder().decode([DanmakuAPISource].self, from: data) {
+            self.danmakuAPIs = sources
+        } else {
+            self.danmakuAPIs = []
+        }
         // 三轮返工 #3：clientID 非敏感，留 UserDefaults。
         self.traktClientID = Self.string(Keys.traktClientID, in: suite) ?? ""
 
@@ -599,6 +636,12 @@ final class AppSettings: ObservableObject {
         values[Keys.useTmdbHome] = String(useTmdbHome)
         values[Keys.homeCarouselSource] = homeCarouselSource.rawValue
         values[Keys.traktCalendarEnabled] = String(traktCalendarEnabled)
+        values[Keys.traktSyncEnabled] = String(traktSyncEnabled)
+        values[Keys.traktRatingSyncEnabled] = String(traktRatingSyncEnabled)
+        if let data = try? JSONEncoder().encode(danmakuAPIs),
+           let json = String(data: data, encoding: .utf8) {
+            values[Keys.danmakuAPIs] = json
+        }
         values[Keys.traktClientID] = traktClientID
         return (try? JSONEncoder().encode(AppSettingsSnapshot(values: values))) ?? Data()
     }
@@ -661,6 +704,13 @@ final class AppSettings: ObservableObject {
             homeCarouselSource = v
         }
         if let v = flag(Keys.traktCalendarEnabled) { traktCalendarEnabled = v }
+        if let v = flag(Keys.traktSyncEnabled) { traktSyncEnabled = v }
+        if let v = flag(Keys.traktRatingSyncEnabled) { traktRatingSyncEnabled = v }
+        if let raw = values[Keys.danmakuAPIs],
+           let data = raw.data(using: .utf8),
+           let sources = try? JSONDecoder().decode([DanmakuAPISource].self, from: data) {
+            danmakuAPIs = sources
+        }
         if let v = values[Keys.traktClientID] { traktClientID = v }
     }
 
