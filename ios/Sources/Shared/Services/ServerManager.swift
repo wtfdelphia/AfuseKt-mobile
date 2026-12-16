@@ -35,6 +35,9 @@ final class ServerManager: ObservableObject {
     @Published private(set) var currentServerID: UUID?
     /// 当前服务器（持久化投影；AppState / 各视图经此订阅变化）。
     @Published private(set) var currentServer: EmbyServerConfig?
+    /// Token Keychain 写失败标志（三轮返工 #1）：ServerSetupView 顶部提示条
+    /// 「token 未安全保存，重启后可能需重新登录」；下次写成功时复位。
+    @Published private(set) var tokenSaveWarning = false
 
     init(defaults: UserDefaults? = nil,
          bridge: EmbyLANWriteBridge = .shared,
@@ -272,8 +275,11 @@ final class ServerManager: ObservableObject {
     }
 
     private func storeTokenIfNeeded(_ config: EmbyServerConfig) {
-        if !config.accessToken.isEmpty {
-            tokens.setToken(config.accessToken, for: config.id)
+        guard !config.accessToken.isEmpty else { return }
+        if tokens.setToken(config.accessToken, for: config.id) {
+            tokenSaveWarning = false
+        } else {
+            tokenSaveWarning = true
         }
     }
 

@@ -10,6 +10,10 @@ final class AppState: ObservableObject {
     /// 多服务器管理（Phase A）：列表 / 当前选择持久化在 App Group。
     let serverManager: ServerManager
 
+    /// 凭据失效标志（三轮返工 #2）：EmbyClient 非登录请求收到 401 时置 true，
+    /// RootTabView 顶部出「凭据失效，请重新登录」提示条。
+    @Published var needsRelogin = false
+
     /// 内容源管理（Phase C C2）：Alist / WebDAV 配置持久化在 App Group。
     let contentSources: ContentSourceManager
 
@@ -70,6 +74,15 @@ final class AppState: ObservableObject {
     }
 
     func makeClient() -> EmbyClient? {
-        serverConfig.map { EmbyClient(config: $0) }
+        serverConfig.map { config in
+            let client = EmbyClient(config: config)
+            // 三轮返工 #2：401 → needsRelogin（client 为非隔离类，
+            // @Published 写入统一回主线程）。
+            client.onUnauthorized = { [weak self] in
+                guard let self else { return }
+                DispatchQueue.main.async { self.needsRelogin = true }
+            }
+            return client
+        }
     }
 }

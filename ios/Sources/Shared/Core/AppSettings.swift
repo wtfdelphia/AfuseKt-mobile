@@ -263,8 +263,10 @@ final class AppSettings: ObservableObject {
     }
 
     /// Trakt OAuth client secret（同上；公开仓库不放默认值）。
+    /// 三轮返工 #3：secret 属敏感项，与 access token 同形态走 Keychain；
+    /// clientID 非敏感留 UserDefaults。
     @Published var traktClientSecret: String {
-        didSet { defaults.set(traktClientSecret, forKey: Keys.traktClientSecret) }
+        didSet { Self.persistSecret(traktClientSecret, forKey: Keys.traktClientSecret) }
     }
 
     /// Trakt refresh token（设备码激活后随 access token 一起入 Keychain；
@@ -324,8 +326,8 @@ final class AppSettings: ObservableObject {
             self.homeCarouselSource = .mediaServer
         }
         self.traktCalendarEnabled = Self.bool(Keys.traktCalendarEnabled, in: suite, fallback: true)
+        // 三轮返工 #3：clientID 非敏感，留 UserDefaults。
         self.traktClientID = Self.string(Keys.traktClientID, in: suite) ?? ""
-        self.traktClientSecret = Self.string(Keys.traktClientSecret, in: suite) ?? ""
 
         // 返工 #10：敏感项从 Keychain 读；缺失时回读旧 UserDefaults 键
         // 一次性迁移（迁移后即写入 Keychain）。静态实现——init 两阶段初始化
@@ -334,6 +336,7 @@ final class AppSettings: ObservableObject {
         self.openSubtitlesApiKey = Self.loadSecret(Keys.openSubtitlesApiKey, in: suite)
         self.shooterToken = Self.loadSecret(Keys.shooterToken, in: suite)
         self.tmdbApiKey = Self.loadSecret(Keys.tmdbApiKey, in: suite)
+        self.traktClientSecret = Self.loadSecret(Keys.traktClientSecret, in: suite)
         self.traktAccessToken = Self.loadSecret(Keys.traktAccessToken, in: suite)
         self.traktRefreshToken = Self.loadSecret(Keys.traktRefreshToken, in: suite)
     }
@@ -346,8 +349,11 @@ final class AppSettings: ObservableObject {
             return value
         }
         if let legacy = Self.string(key, in: suite) {
-            SecretStore.shared.set(legacy, service: SecretStore.Service.settings, account: key)
-            suite.removeObject(forKey: key)
+            // 三轮返工 #1：只有写入成功才删旧明文键——
+            // 写失败保留旧值，下次启动再迁。
+            if SecretStore.shared.set(legacy, service: SecretStore.Service.settings, account: key) {
+                suite.removeObject(forKey: key)
+            }
             return legacy
         }
         return ""

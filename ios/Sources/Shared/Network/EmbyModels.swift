@@ -132,8 +132,15 @@ struct EmbyServerConfig: Codable, Identifiable, Equatable {
         return false
     }
 
-    /// 是否具备可访问凭据（token 或 userID 任一）。
-    var hasCredentials: Bool { !accessToken.isEmpty || !userID.isEmpty }
+    /// 是否具备可访问凭据（三轮返工 #2）：userID 非空**且**
+    /// （accessToken 非空 或 共享 Keychain 对该 serverID 有 token）。
+    /// 旧判定「有 userID 即 true」会在 Keychain 读不到 token 时卡 401。
+    /// SecretStore 为全局单例，struct 计算属性内直接查（account = id.uuidString）。
+    var hasCredentials: Bool {
+        guard !userID.isEmpty else { return false }
+        if !accessToken.isEmpty { return true }
+        return SecretStore.shared.token(for: id) != nil
+    }
 }
 
 // MARK: - 服务类型与线路（Phase C）

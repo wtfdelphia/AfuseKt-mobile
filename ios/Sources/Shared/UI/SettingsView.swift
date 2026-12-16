@@ -248,7 +248,7 @@ struct SettingsView: View {
                 .keyboardType(.URL)
                 #endif
         } footer: {
-            Text("已生效（返工 #17）：列表内域名的证书挑战直接放行，支持 *.domain 通配；多个域名用逗号分隔，留空恢复严格验证。")
+            Text("忽略证书域名作用于 EmbyClient 的 API 请求，支持 *.domain 通配；多个域名用逗号分隔，留空恢复严格验证。视频流由 AVPlayer 直连、不走该 URLSession——自签名证书服务器可能列表正常但无法播放（三轮返工 #5）。")
         }
     }
 

@@ -42,6 +42,10 @@ final class EmbyClient {
 
     var config: EmbyServerConfig
 
+    /// 401 回调（三轮返工 #2）：非登录请求收到 401 时触发——
+    /// AppState.makeClient 注入，置 needsRelogin 供 UI 提示重新登录。
+    var onUnauthorized: (() -> Void)?
+
     private let session: URLSession
     private let deviceID: String
 
@@ -130,6 +134,11 @@ final class EmbyClient {
             throw EmbyError.transport(error.localizedDescription)
         }
         let http = response as? HTTPURLResponse
+        if let http, http.statusCode == 401,
+           !path.contains("AuthenticateByName") {
+            // 三轮返工 #2：凭据失效（登录请求本身的 401 是「密码错误」，不算）。
+            onUnauthorized?()
+        }
         guard let http, (200..<300).contains(http.statusCode) else {
             let snippet = String(data: data.prefix(240), encoding: .utf8) ?? ""
             throw EmbyError.http(status: http?.statusCode ?? -1, body: snippet)

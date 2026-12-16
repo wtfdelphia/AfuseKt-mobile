@@ -15,6 +15,15 @@ struct ServerSetupView: View {
     var body: some View {
         NavigationView {
             List {
+                // 三轮返工 #1：Keychain 写失败提示条（tokenSaveWarning）。
+                if manager.tokenSaveWarning {
+                    Section {
+                        Label("Token 未安全保存，重启后可能需重新登录。",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    }
+                }
                 serverListSection
                 addSection
             }

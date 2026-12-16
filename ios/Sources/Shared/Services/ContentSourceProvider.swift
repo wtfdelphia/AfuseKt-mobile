@@ -456,8 +456,15 @@ final class ContentSourceManager: ObservableObject {
             return config
         }
         if !alreadyMigrated {
-            for source in sources { storeSecrets(source) }
-            store.set(true, forKey: Self.migratedKey)
+            // 三轮返工 #1 复核：全部密钥写入 Keychain 成功才落 migrated 标记；
+            // 失败则下次启动重迁（幂等），旧 JSON 明文不丢。
+            var allSaved = true
+            for source in sources {
+                allSaved = storeSecrets(source) && allSaved
+            }
+            if allSaved {
+                store.set(true, forKey: Self.migratedKey)
+            }
         }
     }
 
@@ -485,7 +492,8 @@ final class ContentSourceManager: ObservableObject {
         persist()
     }
 
-    private func storeSecrets(_ config: ContentSourceConfig) {
+    @discardableResult
+    private func storeSecrets(_ config: ContentSourceConfig) -> Bool {
         SecretStore.shared.setContentSecrets(token: config.token,
                                              username: config.username,
                                              password: config.password,
