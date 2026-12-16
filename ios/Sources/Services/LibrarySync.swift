@@ -11,8 +11,8 @@ final class LibrarySyncService: ObservableObject {
 
     private let bridge: EmbyLANWriteBridge
 
-    init(bridge: EmbyLANWriteBridge = .shared) {
-        self.bridge = bridge
+    init(bridge: EmbyLANWriteBridge? = nil) {
+        self.bridge = bridge ?? EmbyLANWriteBridge.shared
         self.cachedItemCount = bridge.loadLibraryCache().count
         self.lastSyncDate = UserDefaults.standard.object(forKey: Self.lastSyncKey) as? Date
     }

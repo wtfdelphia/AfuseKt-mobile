@@ -31,8 +31,8 @@ struct DetailView: View {
             VStack(alignment: .leading, spacing: 16) {
                 header
                 metaSection
-                if !displayedItem.overview.map({ !$0.isEmpty }) ?? false {
-                    Text(displayedItem.overview ?? "")
+                if let overview = displayedItem.overview, !overview.isEmpty {
+                    Text(overview)
                         .font(.body)
                 }
                 childrenSection

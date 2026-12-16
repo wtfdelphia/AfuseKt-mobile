@@ -76,7 +76,7 @@ struct SettingsView: View {
     }
 
     private var featureSection: some View {
-        Section("PRO 功能（FeatureFlags，全部放行）") {
+        Section {
             ForEach(flags.proFeatureRows, id: \.name) { row in
                 HStack {
                     Text(row.name)
@@ -85,6 +85,8 @@ struct SettingsView: View {
                         .foregroundStyle(row.enabled ? .green : .secondary)
                 }
             }
+        } header: {
+            Text("PRO 功能（FeatureFlags，全部放行）")
         } footer: {
             Text("以上门控在 Android 版均为 isPro；本定制版默认永久 PRO，直接放行。")
         }

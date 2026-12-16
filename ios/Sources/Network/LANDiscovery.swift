@@ -50,14 +50,14 @@ final class LANDiscovery: NSObject, ObservableObject {
 extension LANDiscovery: NetServiceBrowserDelegate {
     func netServiceBrowser(_ netServiceBrowser: NetServiceBrowser,
                            didFind netService: NetService,
-                           more: Bool) {
+                           moreComing: Bool) {
         netService.delegate = self
         netService.resolve(withTimeout: Self.resolveTimeout)
     }
 
     func netServiceBrowser(_ netServiceBrowser: NetServiceBrowser,
                            didRemove netService: NetService,
-                           more: Bool) {
+                           moreComing: Bool) {
         let removed = DiscoveredServer(name: Self.cleanName(netService.name),
                                        host: netService.hostName ?? "",
                                        port: netService.port)
