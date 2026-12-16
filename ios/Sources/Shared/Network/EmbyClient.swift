@@ -237,13 +237,40 @@ final class EmbyClient {
     }
 
     func fetchItem(id: String) async throws -> EmbyItem {
-        try await getJSON("emby/Users/\(config.userID)/Items/\(id)", as: EmbyItem.self)
+        // Phase B 详情增强：一次拉全 People/ProviderIds/UserData/Chapters/出品信息。
+        try await getJSON("emby/Users/\(config.userID)/Items/\(id)",
+                          query: [URLQueryItem(name: "Fields",
+                                               value: "People,ProviderIds,UserData,Chapters,Studios,Countries,Genres,OfficialRating,Overview,ProductionYear,RunTimeTicks,CommunityRating,DateCreated,SeriesId")],
+                          as: EmbyItem.self)
     }
 
     func fetchChildren(of itemID: String) async throws -> [EmbyItem] {
         try await fetchItems(types: ["Movie", "Series", "Season", "Episode"],
                              parentID: itemID,
                              recursive: false)
+    }
+
+    /// 相似推荐（详情页；端点不存在或出错时由调用方隐藏该节）。
+    func fetchSimilar(itemID: String, limit: Int = 20) async throws -> [EmbyItem] {
+        try await getJSON("emby/Items/\(itemID)/Similar",
+                          query: [
+                              URLQueryItem(name: "Limit", value: "\(limit)"),
+                              URLQueryItem(name: "Fields",
+                                           value: "Overview,ProductionYear,RunTimeTicks,CommunityRating"),
+                          ],
+                          as: EmbyBaseItemPage<EmbyItem>.self)
+        .items
+    }
+
+    /// 删除条目（DELETE /Items/{id}；需服务器删除权限，失败由调用方提示）。
+    func deleteItem(id: String) async throws {
+        _ = try await send(method: "DELETE", path: "emby/Items/\(id)")
+    }
+
+    /// 收藏 / 取消收藏（POST / DELETE /Users/{u}/FavoriteItems/{id}）。
+    func setFavorite(itemID: String, favorite: Bool) async throws {
+        _ = try await send(method: favorite ? "POST" : "DELETE",
+                           path: "emby/Users/\(config.userID)/FavoriteItems/\(itemID)")
     }
 
     /// 聚合搜索（PRO 功能）：电影 + 剧集 + 集，跨全库递归。

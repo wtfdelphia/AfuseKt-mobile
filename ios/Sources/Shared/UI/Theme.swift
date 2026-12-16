@@ -66,6 +66,7 @@ final class ThemeStore: ObservableObject {
 // MARK: - 毛玻璃容器
 
 /// 毛玻璃容器（.ultraThinMaterial 封装）：首页轮播卡片 / 详情弹层等通用背景。
+/// 设置「玻璃 UI」关闭时降级为半透明纯色（Phase B §3 外观）。
 struct GlassContainer<Content: View>: View {
     var cornerRadius: CGFloat = 16
     @ViewBuilder private let content: () -> Content
@@ -78,7 +79,14 @@ struct GlassContainer<Content: View>: View {
     var body: some View {
         content()
             .padding(12)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
+            .background {
+                if AppSettings.shared.glassUIEnabled {
+                    RoundedRectangle(cornerRadius: cornerRadius).fill(.ultraThinMaterial)
+                } else {
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .fill(Color.black.opacity(0.35))
+                }
+            }
     }
 }
 

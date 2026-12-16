@@ -45,6 +45,10 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         ITSAppUsesNonExemptEncryption: false
+        # Phase B：播放器截图存相册 + 后台播放（返回桌面继续播放）
+        NSPhotoLibraryAddUsageDescription: "保存播放器截图到相册"
+        UIBackgroundModes:
+          - audio
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.attempt.afusekt.ios

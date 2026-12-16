@@ -28,6 +28,16 @@ final class ImageLoader: ObservableObject {
     private static let lock = NSLock()
     private static var inFlightCompletions = [String: [(UIImage?) -> Void]]()
 
+    /// 清空内存缓存（设置页「清理缓存」用；URLCache 由系统管理不计）。
+    static func clearCache() {
+        cache.removeAllObjects()
+    }
+
+    /// 内存缓存上限（字节）；设置页展示用。
+    static var totalCostLimitBytes: Int {
+        cache.totalCostLimit
+    }
+
     @Published var image: UIImage?
     private var loadedKey: String?
 
@@ -107,6 +117,9 @@ struct CachedPosterImage: View {
 // MARK: - 海报单元 / 横向海报行
 
 /// 海报单元：图片 + 名称 + 信息行（网格 / 横向行共用）。
+/// - 评分角标：ratingBadgeEnabled 开启且有 CommunityRating 时右下角显示 ★ 评分；
+/// - 艺术图优先（preferArtwork）：当前统一走 itemImageURL 海报接口，
+///   接入点在此处——后续可按设置改走 fanart/logo 图片接口（仅存设置未接后端）。
 struct PosterCell: View {
     let item: EmbyItem
     let client: EmbyClient?
@@ -114,7 +127,7 @@ struct PosterCell: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            poster
+            posterWithBadge
                 .frame(width: posterWidth, height: posterWidth * 1.5)
             Text(item.name)
                 .font(.subheadline)
@@ -123,6 +136,22 @@ struct PosterCell: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+        }
+    }
+
+    /// 海报 + 评分角标（覆盖层；设置关闭或无评分时退化为纯海报）。
+    private var posterWithBadge: some View {
+        poster.overlay(alignment: .bottomTrailing) {
+            if AppSettings.shared.ratingBadgeEnabled,
+               let rating = item.communityRating, rating > 0 {
+                Text(String(format: "★ %.1f", rating))
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.black.opacity(0.6)))
+                    .foregroundStyle(.yellow)
+                    .padding(4)
+            }
         }
     }
 

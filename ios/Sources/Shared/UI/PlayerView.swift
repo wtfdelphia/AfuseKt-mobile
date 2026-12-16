@@ -1,64 +1,297 @@
 import SwiftUI
 import AVKit
+#if os(iOS)
+import UIKit
+import CoreImage
+#endif
 
-/// 播放器（AVPlayerVideoPlayer 占位 + 音轨/字幕选择菜单骨架 + 进度上报）。
+/// 播放器（Phase B 增强版）。
 ///
-/// - 播放内核：AVKit VideoPlayer 承载 AVPlayer（对齐 Android 版 ExoPlayer 位置）。
-/// - 音轨/字幕菜单骨架：真实条目解析接入点留在 audioTracks/subtitleTracks。
-/// - 片头跳过（PRO，定制点 1）：introSkip 时提供「跳过片头」按钮。
-/// - 进度上报（定制点 4）：每 15 秒 + 退出时经 WriteBridge 写 /emby/Sessions/Playing/Progress。
+/// - 播放内核：iOS 用 AVPlayerLayer 承载（画中画 / 截图需要 layer）；tvOS 沿用 AVKit VideoPlayer。
+/// - 倍速：0.5–2.0 菜单（tvOS 16 无 Menu → 循环切换按钮），`player.defaultRate` 实现。
+/// - 手势（iOS）：双击左右半屏快进退 10s、长按 2x 快进、双指缩放（videoScale）。
+/// - 音轨/字幕真切换：AVAsset mediaSelectionGroup（playsAudible / legible）枚举 + select；
+///   拿不到 group 时回退到 audioTracks/subtitleTracks 占位骨架。
+/// - 字幕大小/延迟：AVPlayer 无公开 text style API——记录到设置 + SubtitleMemoryStore，
+///   接入点注释见 selectSubtitle / 设置页说明。
+/// - 定时关闭：15/30/60/90 分钟，到点暂停。
+/// - 下一集/上一集：episodeQueue（DetailView 选集传入）+ 片尾提示条 + 自动下一集开关。
+/// - 从头播放询问：续播位置 >95% 时询问（strings.xml: resume_near_end_title）。
+/// - 续播记忆：WatchHistoryStore.positionSeconds，起播后 seek。
+/// - 后台播放（iOS）：AVAudioSession .playback；画中画失败降级为纯后台音频。
+/// - 截图（iOS）：AVPlayerItemVideoOutput copyPixelBuffer → 相册。
+/// - 弹幕：DanmakuOverlay（AppSettings 联动）。
+/// - 进度上报（定制点 4）保留：定时上报 + 停止上报 + WriteBridge 记录。
 struct PlayerView: View {
     let item: EmbyItem
+    /// 选集队列（DetailView 选集 UI / TVHomeView 传入）：上一集/下一集 + 片尾自动播放。
+    var episodeQueue: [EmbyItem] = []
 
     @EnvironmentObject private var appState: AppState
+    @ObservedObject private var settings = AppSettings.shared
+    @ObservedObject private var danmakuStore = DanmakuStore.shared
 
     @State private var player = AVPlayer()
-    @State private var audioTracks: [MediaTrack] = [
-        MediaTrack(id: "auto", label: "自动"),
-        MediaTrack(id: "zh", label: "国语"),
-        MediaTrack(id: "en", label: "英语"),
-    ]
-    @State private var subtitleTracks: [MediaTrack] = [
-        MediaTrack(id: "off", label: "关闭"),
-        MediaTrack(id: "zh", label: "简体中文"),
-        MediaTrack(id: "en", label: "English"),
-    ]
-    @State private var selectedAudioTrackID = "auto"
-    @State private var selectedSubtitleTrackID = "off"
-    @State private var lastReportedSeconds: Double = 0
+    @State private var currentEpisode: EmbyItem
+    @State private var isPlaying = false
     @State private var message: String?
 
+    // 倍速 / 手势
+    @State private var currentRate: Double = 1.0
+    @State private var rateBeforeBoost: Double?
+    @State private var videoScale: CGFloat = 1.0
+    @State private var baseScale: CGFloat = 1.0
+    @State private var viewSize: CGSize = .zero
+    @State private var isDragging = false
+    @State private var dragTranslation: CGSize = .zero
+    @State private var boostWork: DispatchWorkItem?
+
+    // 续播 / 选集 / 定时
+    @State private var resumePosition: Double = 0
+    @State private var resumeApplied = false
+    @State private var showResumePrompt = false
+    @State private var sleepTimerMinutes: Int?
+    @State private var sleepDeadline: Date?
+    @State private var nextEpisodeHint: EmbyItem?
+    @State private var autoNextTriggered = false
+
+    // 真实音轨/字幕（AVMediaSelectionGroup）
+    @State private var audioOptions: [RealTrackOption] = []
+    @State private var subtitleOptions: [RealTrackOption] = []
+    @State private var selectedAudioLabel = "自动"
+    @State private var selectedSubtitleLabel = "关闭"
+    @State private var trackOptionsLoaded = false
+    @State private var subtitleMemoryApplied = false
+
+    // 上报
+    @State private var lastReportedSeconds: Double = 0
+
+    #if os(iOS)
+    @State private var videoOutput: AVPlayerItemVideoOutput?
+    @State private var pipHost: PlayerLayerUIView?
+    @State private var pipController: AVPictureInPictureController?
+    #endif
+
     private let reportTicker = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
+    private let controlTicker = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
+
+    /// 倍速档位（strings.xml: default_play_speed / speed_2_tip）。
+    private static let playbackRates: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+    /// 定时关闭档位（分钟；strings.xml: auto_shutdown）。
+    private static let sleepOptions: [Int] = [15, 30, 60, 90]
 
     struct MediaTrack: Identifiable, Hashable {
         var id: String
         var label: String
     }
 
+    /// 真实媒体选择项（AVMediaSelectionOption 包装）。
+    struct RealTrackOption: Identifiable {
+        let id: String
+        let label: String
+        let option: AVMediaSelectionOption
+    }
+
     private var flags: FeatureFlags { appState.featureFlags }
 
+    /// 占位骨架（mediaSelectionGroup 拿不到时的回退 UI）。
+    private var audioTracks: [MediaTrack] = [
+        MediaTrack(id: "auto", label: "自动"),
+        MediaTrack(id: "zh", label: "国语"),
+        MediaTrack(id: "en", label: "英语"),
+    ]
+    private var subtitleTracks: [MediaTrack] = [
+        MediaTrack(id: "off", label: "关闭"),
+        MediaTrack(id: "zh", label: "简体中文"),
+        MediaTrack(id: "en", label: "English"),
+    ]
+
+    init(item: EmbyItem, episodeQueue: [EmbyItem] = []) {
+        self.item = item
+        self.episodeQueue = episodeQueue
+        _currentEpisode = State(initialValue: item)
+    }
+
     var body: some View {
-        VideoPlayer(player: player)
+        videoLayer
+            .scaleEffect(videoScale)
             .ignoresSafeArea()
+            .overlay(danmakuLayer)
+            .overlay(speedIndicator, alignment: .topLeading)
             .overlay(alignment: .topTrailing) {
                 trackMenu
                     .padding(.trailing, 16)
                     .padding(.top, 8)
             }
             .overlay(alignment: .bottom) {
-                if let message {
-                    Text(message)
-                        .font(.footnote)
-                        .padding(8)
-                        .background(.thinMaterial, in: Capsule())
-                        .padding(.bottom, 12)
-                }
+                bottomOverlay
             }
-            .navigationTitle(item.name)
+            .background(sizeReader)
+            #if os(iOS)
+            .gesture(playerGestures)
+            #endif
+            .navigationTitle(currentEpisode.name)
             .onAppear { startPlayback() }
             .onDisappear { reportStopped() }
             .onReceive(reportTicker) { _ in reportProgress(detail: "定时上报") }
+            .onReceive(controlTicker) { _ in controlTick() }
+            .alert("上次播放已接近结尾", isPresented: $showResumePrompt) {
+                Button("从头播放") { seek(to: 0) }
+                Button("继续播放") { seek(to: resumePosition) }
+                Button("不再询问") {
+                    settings.promptPlayFromStart = false
+                    seek(to: resumePosition)
+                }
+            } message: {
+                Text("从 \(formattedTime(resumePosition)) 继续，还是从头播放？")
+            }
+            .task(id: message) {
+                guard message != nil else { return }
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                if !Task.isCancelled { message = nil }
+            }
     }
+
+    // MARK: 视频层
+
+    @ViewBuilder
+    private var videoLayer: some View {
+        #if os(iOS)
+        // iOS：AVPlayerLayer 承载（PiP / 截图需要 layer；纯 SwiftUI 手势盖在其上）。
+        EmbyPlayerLayerView(player: player) { view in
+            pipHost = view
+        }
+        #else
+        VideoPlayer(player: player)
+        #endif
+    }
+
+    @ViewBuilder
+    private var danmakuLayer: some View {
+        DanmakuOverlay(comments: danmakuStore.comments(for: currentEpisode.id)) {
+            currentSeconds()
+        }
+    }
+
+    private var sizeReader: some View {
+        GeometryReader { proxy in
+            Color.clear
+                .onAppear { viewSize = proxy.size }
+                .onChange(of: proxy.size) { newSize in viewSize = newSize }
+        }
+    }
+
+    // MARK: 倍速指示
+
+    @ViewBuilder
+    private var speedIndicator: some View {
+        if currentRate != 1.0 {
+            Text(String(format: "倍速播放中 ×%.2g", currentRate))
+                .font(.caption)
+                .padding(6)
+                .background(.thinMaterial, in: Capsule())
+                .padding(.leading, 16)
+                .padding(.top, 8)
+        }
+    }
+
+    // MARK: 底部控制条
+
+    @ViewBuilder
+    private var bottomOverlay: some View {
+        VStack(spacing: 8) {
+            if let hint = nextEpisodeHint {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("即将播放下一集").font(.caption2).foregroundStyle(.secondary)
+                        Text(hint.name).font(.footnote).lineLimit(1)
+                    }
+                    Spacer()
+                    Button("立即播放") {
+                        play(hint)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button {
+                        nextEpisodeHint = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                }
+                .padding(10)
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal)
+            }
+            if let message {
+                Text(message)
+                    .font(.footnote)
+                    .padding(8)
+                    .background(.thinMaterial, in: Capsule())
+            }
+            controlBar
+                .padding(.horizontal)
+                .padding(.bottom, 10)
+        }
+    }
+
+    private var controlBar: some View {
+        HStack(spacing: 14) {
+            if let previous = previousEpisode {
+                Button {
+                    play(previous)
+                } label: {
+                    Image(systemName: "backward.fill")
+                }
+                .accessibilityLabel("上一集")
+            }
+            Button {
+                togglePlayPause()
+            } label: {
+                Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                    .font(.largeTitle)
+            }
+            if let next = nextEpisode {
+                Button {
+                    play(next)
+                } label: {
+                    Image(systemName: "forward.fill")
+                }
+                .accessibilityLabel("下一集")
+            }
+            Button {
+                seek(by: -10)
+            } label: {
+                Image(systemName: "gobackward.10")
+            }
+            .accessibilityLabel("后退 10 秒")
+            Button {
+                seek(by: 10)
+            } label: {
+                Image(systemName: "goforward.10")
+            }
+            .accessibilityLabel("前进 10 秒")
+
+            Spacer(minLength: 4)
+
+            Button {
+                downloadCurrent()
+            } label: {
+                Image(systemName: "arrow.down.circle")
+            }
+            .accessibilityLabel("下载")
+
+            if let minutes = sleepTimerMinutes {
+                Text("定时 \(minutes) 分")
+                    .font(.caption2)
+                    .padding(5)
+                    .background(.thinMaterial, in: Capsule())
+            }
+        }
+        .font(.title3)
+        .padding(10)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    // MARK: 侧边菜单（音轨/字幕/倍速/定时/PRO）
 
     @ViewBuilder
     private var trackMenu: some View {
@@ -75,29 +308,80 @@ struct PlayerView: View {
     @available(tvOS 17, *)
     private var menuContent: some View {
         Menu {
-            Section("音轨") {
-                ForEach(audioTracks) { track in
+            Section("倍速") {
+                ForEach(Self.playbackRates, id: \.self) { rate in
                     Button {
-                        selectedAudioTrackID = track.id
-                        // 接入点：AVPlayer video / text group 切换。
+                        setRate(rate)
                     } label: {
-                        if track.id == selectedAudioTrackID {
-                            Label(track.label, systemImage: "checkmark")
+                        if rate == currentRate {
+                            Label(rateLabel(rate), systemImage: "checkmark")
                         } else {
-                            Text(track.label)
+                            Text(rateLabel(rate))
+                        }
+                    }
+                }
+            }
+            Section("音轨") {
+                if audioOptions.isEmpty {
+                    // 回退骨架：流未提供 mediaSelectionGroup 时展示占位。
+                    ForEach(audioTracks) { track in
+                        Text(track.label)
+                    }
+                } else {
+                    ForEach(audioOptions) { option in
+                        Button {
+                            selectAudio(option)
+                        } label: {
+                            if option.label == selectedAudioLabel {
+                                Label(option.label, systemImage: "checkmark")
+                            } else {
+                                Text(option.label)
+                            }
                         }
                     }
                 }
             }
             Section("字幕") {
-                ForEach(subtitleTracks) { track in
+                if subtitleOptions.isEmpty {
+                    ForEach(subtitleTracks) { track in
+                        Text(track.label)
+                    }
+                } else {
+                    ForEach(subtitleOptions) { option in
+                        Button {
+                            selectSubtitle(option)
+                        } label: {
+                            if option.label == selectedSubtitleLabel {
+                                Label(option.label, systemImage: "checkmark")
+                            } else {
+                                Text(option.label)
+                            }
+                        }
+                    }
+                }
+                // 字幕大小/延迟接入点：AVPlayer 无公开 text style API，
+                // 当前按设置记录（AppSettings.subtitleSize/subtitleDelay），
+                // 待接 AVPlayerItem(textStyleRenderer:) 或字幕渲染层时生效。
+                Text("大小 ×\(String(format: "%.1f", settings.subtitleSize)) · 延迟 \(Int(settings.subtitleDelay))s（见设置）")
+            }
+            Section("定时关闭") {
+                Button {
+                    setSleepTimer(nil)
+                } label: {
+                    if sleepTimerMinutes == nil {
+                        Label("关闭", systemImage: "checkmark")
+                    } else {
+                        Text("关闭")
+                    }
+                }
+                ForEach(Self.sleepOptions, id: \.self) { minutes in
                     Button {
-                        selectedSubtitleTrackID = track.id
+                        setSleepTimer(minutes)
                     } label: {
-                        if track.id == selectedSubtitleTrackID {
-                            Label(track.label, systemImage: "checkmark")
+                        if sleepTimerMinutes == minutes {
+                            Label("\(minutes) 分钟", systemImage: "checkmark")
                         } else {
-                            Text(track.label)
+                            Text("\(minutes) 分钟")
                         }
                     }
                 }
@@ -116,6 +400,17 @@ struct PlayerView: View {
                     }
                 }
             }
+            #if os(iOS)
+            if settings.screenshotEnabled {
+                Section {
+                    Button {
+                        captureScreenshot()
+                    } label: {
+                        Label("截图", systemImage: "camera")
+                    }
+                }
+            }
+            #endif
         } label: {
             Image(systemName: "ellipsis.circle.fill")
                 .font(.title2)
@@ -124,18 +419,19 @@ struct PlayerView: View {
         }
     }
 
-    /// tvOS 16 降级：按钮直接循环切换当前音轨/字幕。
+    /// tvOS 16 降级：按钮直接循环切换（音轨/字幕为骨架占位，倍速/定时为真切换）。
     private var legacyTrackMenu: some View {
         VStack(alignment: .trailing, spacing: 8) {
             Button {
-                cycle(audioTracks, selected: $selectedAudioTrackID)
+                cyclePlaybackRate()
             } label: {
-                Label(trackLabel(audioTracks, selectedAudioTrackID), systemImage: "waveform")
+                Label(rateLabel(currentRate), systemImage: "speedometer")
             }
             Button {
-                cycle(subtitleTracks, selected: $selectedSubtitleTrackID)
+                cycleSleepTimer()
             } label: {
-                Label(trackLabel(subtitleTracks, selectedSubtitleTrackID), systemImage: "captions.bubble")
+                Label(sleepTimerMinutes.map { "定时 \($0) 分" } ?? "定时关闭",
+                      systemImage: "moon.zzz")
             }
             if flags.introSkip {
                 Button(action: skipIntro) {
@@ -147,6 +443,11 @@ struct PlayerView: View {
                     Label("上报进度", systemImage: "clock.arrow.circlepath")
                 }
             }
+            Button {
+                downloadCurrent()
+            } label: {
+                Label("下载", systemImage: "arrow.down.circle")
+            }
         }
         .font(.footnote)
         .labelStyle(.titleOnly)
@@ -154,36 +455,142 @@ struct PlayerView: View {
         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
     }
 
-    private func trackLabel(_ tracks: [MediaTrack], _ selectedID: String) -> String {
-        tracks.first(where: { $0.id == selectedID })?.label ?? "自动"
+    // MARK: 手势（iOS）
+
+    #if os(iOS)
+    private var playerGestures: some Gesture {
+        // 双击：左半屏退 10s / 右半屏进 10s。
+        let doubleTap = SpatialTapGesture(count: 2, coordinateSpace: .local)
+            .onEnded { value in
+                let half = viewSize.width / 2
+                if value.location.x < half {
+                    seek(by: -10)
+                } else {
+                    seek(by: 10)
+                }
+            }
+        // 长按 2x 快进：按住 0.45s（位移 <24pt）触发，松手恢复。
+        let longPress = DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                isDragging = true
+                dragTranslation = value.translation
+                scheduleBoostCheck()
+            }
+            .onEnded { _ in
+                isDragging = false
+                boostWork?.cancel()
+                boostWork = nil
+                endBoost()
+            }
+        // 双指缩放：videoRect 缩放层。
+        let magnify = MagnificationGesture()
+            .onChanged { value in
+                videoScale = min(3.0, max(0.6, baseScale * value))
+            }
+            .onEnded { value in
+                baseScale = min(3.0, max(0.6, baseScale * value))
+            }
+        return doubleTap
+            .simultaneously(with: longPress.simultaneously(with: magnify))
     }
 
-    private func cycle(_ tracks: [MediaTrack], selected: Binding<String>) {
-        guard !tracks.isEmpty else { return }
-        let current = tracks.firstIndex(where: { $0.id == selected.wrappedValue }) ?? -1
-        selected.wrappedValue = tracks[(current + 1) % tracks.count].id
+    private func scheduleBoostCheck() {
+        guard boostWork == nil else { return }
+        let work = DispatchWorkItem {
+            guard isDragging,
+                  abs(dragTranslation.width) < 24,
+                  abs(dragTranslation.height) < 24 else { return }
+            beginBoost()
+        }
+        boostWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
     }
+
+    private func beginBoost() {
+        guard rateBeforeBoost == nil else { return }
+        rateBeforeBoost = currentRate
+        setRate(2.0, announce: false)
+        message = "长按 2 倍速快进"
+    }
+
+    private func endBoost() {
+        guard let restore = rateBeforeBoost else { return }
+        rateBeforeBoost = nil
+        setRate(restore, announce: false)
+    }
+    #endif
 
     // MARK: 播放控制
 
     private func startPlayback() {
+        prepare(toPlay: currentEpisode)
+    }
+
+    /// 起播 / 切集公共路径：建 playerItem、截图输出、播放记录、续播位置、上报开始。
+    private func prepare(toPlay target: EmbyItem) {
         guard let client = appState.makeClient(),
-              let url = client.streamingURL(itemID: item.id) else {
+              let url = client.streamingURL(itemID: target.id) else {
             message = "缺少服务器配置"
             return
         }
+        currentEpisode = target
+        resumeApplied = false
+        autoNextTriggered = false
+        nextEpisodeHint = nil
+        lastReportedSeconds = 0
+        trackOptionsLoaded = false
+        subtitleMemoryApplied = false
+
         let playerItem = AVPlayerItem(url: url)
         player.replaceCurrentItem(with: playerItem)
+        player.defaultRate = Float(currentRate)
         player.play()
+        isPlaying = true
+
+        #if os(iOS)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+        playerItem.add(output)
+        videoOutput = output
+        configureAudioSession()
+        #endif
+
         appState.telemetry.screenView("player")
-        // 本地播放记录（App Group，绑定当前服务器）：首页「继续观看」的数据源之一。
-        WatchHistoryStore.shared.record(item: item,
-                                        serverID: appState.serverConfig?.id.uuidString)
+        // 本地播放记录（App Group，绑定当前服务器）：首页「继续观看」+ 续播记忆数据源。
+        let serverID = appState.serverConfig?.id.uuidString
+        WatchHistoryStore.shared.record(item: target, serverID: serverID)
+        resumePosition = WatchHistoryStore.shared.position(itemID: target.id, serverID: serverID) ?? 0
+
         Task {
             if let client = appState.makeClient() {
-                _ = try? await client.reportPlaybackStart(itemID: item.id)
+                _ = try? await client.reportPlaybackStart(itemID: target.id)
             }
         }
+    }
+
+    /// 播放选集中的某一条。
+    private func play(_ target: EmbyItem) {
+        prepare(toPlay: target)
+        message = target.name
+    }
+
+    private func togglePlayPause() {
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+        } else {
+            player.play()
+            isPlaying = true
+        }
+    }
+
+    private func seek(by seconds: Double) {
+        seek(to: currentSeconds() + seconds)
+    }
+
+    private func seek(to seconds: Double) {
+        guard seconds >= 0 else { return }
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
+        lastReportedSeconds = seconds
     }
 
     private func skipIntro() {
@@ -197,19 +604,271 @@ struct PlayerView: View {
         return seconds.isFinite ? max(0, seconds) : 0
     }
 
+    private func currentDuration() -> Double {
+        let seconds = player.currentItem?.duration.seconds ?? 0
+        return seconds.isFinite ? max(0, seconds) : 0
+    }
+
+    private func formattedTime(_ seconds: Double) -> String {
+        let total = Int(seconds)
+        return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
+    }
+
+    // MARK: 倍速
+
+    private func rateLabel(_ rate: Double) -> String {
+        rate == 1.0 ? "正常" : String(format: "×%.2g", rate)
+    }
+
+    private func setRate(_ rate: Double, announce: Bool = true) {
+        currentRate = rate
+        player.defaultRate = Float(rate)
+        if announce && rate != 1.0 {
+            message = String(format: "倍速播放中 ×%.2g", rate)
+        }
+    }
+
+    private func cyclePlaybackRate() {
+        guard let index = Self.playbackRates.firstIndex(of: currentRate) else {
+            setRate(1.0)
+            return
+        }
+        setRate(Self.playbackRates[(index + 1) % Self.playbackRates.count])
+    }
+
+    // MARK: 定时关闭
+
+    private func setSleepTimer(_ minutes: Int?) {
+        sleepTimerMinutes = minutes
+        sleepDeadline = minutes.map { Date().addingTimeInterval(Double($0) * 60) }
+        message = minutes.map { "定时关闭：\($0) 分钟后暂停" } ?? "已关闭定时"
+    }
+
+    private func cycleSleepTimer() {
+        let options: [Int?] = [nil] + Self.sleepOptions.map { Optional($0) }
+        let currentIndex = options.firstIndex { $0 == sleepTimerMinutes } ?? 0
+        setSleepTimer(options[(currentIndex + 1) % options.count])
+    }
+
+    // MARK: 音轨 / 字幕（真切换）
+
+    /// 起播后拉取 mediaSelectionGroup 选项（HLS 下可能为空 → 回退骨架）。
+    private func refreshTrackOptions() {
+        guard let currentItem = player.currentItem else { return }
+        let asset = currentItem.asset
+        if let group = asset.mediaSelectionGroup(forMediaCharacteristic: .playsAudible) {
+            let options = (group.options ?? []).map { option in
+                RealTrackOption(id: option.displayName ?? UUID().uuidString,
+                                label: option.displayName ?? "音轨",
+                                option: option)
+            }
+            if !options.isEmpty {
+                audioOptions = options
+                selectedAudioLabel = currentItem.currentMediaSelection?
+                    .selectedOptions(in: group)?.first?.displayName ?? "自动"
+            }
+        }
+        if let group = asset.mediaSelectionGroup(forMediaCharacteristic: .legible) {
+            let options = (group.options ?? []).map { option in
+                RealTrackOption(id: option.displayName ?? UUID().uuidString,
+                                label: option.displayName ?? "字幕",
+                                option: option)
+            }
+            if !options.isEmpty {
+                subtitleOptions = options
+                selectedSubtitleLabel = currentItem.currentMediaSelection?
+                    .selectedOptions(in: group)?.first?.displayName ?? "关闭"
+            }
+        }
+    }
+
+    private func selectAudio(_ option: RealTrackOption) {
+        guard let currentItem = player.currentItem,
+              let group = currentItem.asset.mediaSelectionGroup(forMediaCharacteristic: .playsAudible) else { return }
+        currentItem.currentMediaSelection?.select(option.option, in: group)
+        selectedAudioLabel = option.label
+    }
+
+    private func selectSubtitle(_ option: RealTrackOption) {
+        guard let currentItem = player.currentItem,
+              let group = currentItem.asset.mediaSelectionGroup(forMediaCharacteristic: .legible) else { return }
+        currentItem.currentMediaSelection?.select(option.option, in: group)
+        selectedSubtitleLabel = option.label
+        // 字幕记忆（影片/季维度）：App Group 存储，起播后自动恢复。
+        if settings.subtitleMemoryEnabled {
+            let key = SubtitleMemoryStore.memoryKey(for: currentEpisode)
+            var memory = SubtitleMemoryStore.shared.memory(forKey: key) ?? SubtitleMemoryStore.Memory()
+            memory.trackID = option.id
+            memory.size = settings.subtitleSize
+            memory.delay = settings.subtitleDelay
+            SubtitleMemoryStore.shared.save(memory, forKey: key)
+        }
+    }
+
+    /// 字幕记忆恢复（选项加载完成后一次性）。
+    private func applySubtitleMemoryIfNeeded() {
+        guard settings.subtitleMemoryEnabled,
+              !subtitleMemoryApplied,
+              !subtitleOptions.isEmpty else { return }
+        subtitleMemoryApplied = true
+        let key = SubtitleMemoryStore.memoryKey(for: currentEpisode)
+        guard let memory = SubtitleMemoryStore.shared.memory(forKey: key),
+              let trackID = memory.trackID,
+              let option = subtitleOptions.first(where: { $0.id == trackID }) else { return }
+        selectSubtitle(option)
+    }
+
+    // MARK: 选集队列
+
+    private var nextEpisode: EmbyItem? {
+        guard let index = episodeQueue.firstIndex(where: { $0.id == currentEpisode.id }),
+              index + 1 < episodeQueue.count else { return nil }
+        return episodeQueue[index + 1]
+    }
+
+    private var previousEpisode: EmbyItem? {
+        guard let index = episodeQueue.firstIndex(where: { $0.id == currentEpisode.id }),
+              index > 0 else { return nil }
+        return episodeQueue[index - 1]
+    }
+
+    // MARK: 定时心跳（续播 / 片尾 / 定时 / 轨道加载）
+
+    private func controlTick() {
+        applyResumeIfNeeded()
+        refreshTracksOnce()
+        checkSleepTimer()
+        checkEpisodeEnd()
+    }
+
+    private func refreshTracksOnce() {
+        guard !trackOptionsLoaded else { return }
+        guard let currentItem = player.currentItem,
+              currentItem.status == .readyToPlay else { return }
+        trackOptionsLoaded = true
+        refreshTrackOptions()
+        applySubtitleMemoryIfNeeded()
+    }
+
+    private func applyResumeIfNeeded() {
+        guard !resumeApplied else { return }
+        let duration = currentDuration()
+        guard duration > 0 else { return }
+        resumeApplied = true
+        guard resumePosition > 1 else { return }
+        if resumePosition / duration > 0.95 && settings.promptPlayFromStart {
+            showResumePrompt = true
+        } else {
+            seek(to: resumePosition)
+        }
+    }
+
+    private func checkSleepTimer() {
+        guard let deadline = sleepDeadline, Date() >= deadline else { return }
+        sleepDeadline = nil
+        sleepTimerMinutes = nil
+        player.pause()
+        isPlaying = false
+        message = "定时关闭：已暂停"
+    }
+
+    private func checkEpisodeEnd() {
+        let duration = currentDuration()
+        guard duration > 30 else { return }
+        let remaining = duration - currentSeconds()
+        guard remaining <= 15, remaining > 0 else { return }
+        guard let next = nextEpisode else { return }
+        if settings.autoNextEpisode && !autoNextTriggered {
+            autoNextTriggered = true
+            play(next)
+        } else if nextEpisodeHint == nil {
+            nextEpisodeHint = next
+        }
+    }
+
+    // MARK: 下载
+
+    private func downloadCurrent() {
+        guard let client = appState.makeClient(),
+              let url = client.streamingURL(itemID: currentEpisode.id) else { return }
+        DownloadManager.shared.enqueue(itemID: currentEpisode.id,
+                                       name: currentEpisode.name,
+                                       url: url)
+        message = "已加入下载队列"
+    }
+
+    // MARK: iOS：后台播放 / 画中画 / 截图
+
+    #if os(iOS)
+    private func configureAudioSession() {
+        guard settings.backgroundPlayback else { return }
+        // strings.xml: setting_play_background_tip「开启返回桌面将继续播放」。
+        try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.allowAirPlay])
+        try? AVAudioSession.sharedInstance().setActive(true)
+    }
+
+    /// 画中画：失败（不支持 / layer 未就绪 / 构造失败）降级为纯后台音频 + 提示。
+    private func togglePictureInPicture() {
+        if let controller = pipController {
+            controller.stopPictureInPicture()
+            return
+        }
+        guard let host = pipHost else {
+            message = "画中画不可用，已用后台音频"
+            return
+        }
+        guard AVPictureInPictureController.isPictureInPictureSupported() else {
+            message = "此设备不支持画中画，已用后台音频"
+            return
+        }
+        guard let controller = AVPictureInPictureController(playerLayer: host.playerLayer) else {
+            message = "画中画不可用，已用后台音频"
+            return
+        }
+        controller.startPictureInPicture()
+        pipController = controller
+    }
+
+    /// 截图：AVPlayerItemVideoOutput copyPixelBuffer → 相册（strings.xml: screenshot_saved）。
+    private func captureScreenshot() {
+        guard let output = videoOutput,
+              let currentItem = player.currentItem else {
+            message = "截图失败（画面未就绪）"
+            return
+        }
+        let itemTime = currentItem.currentTime()
+        guard let pixelBuffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) else {
+            message = "截图失败（画面未就绪）"
+            return
+        }
+        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+        let context = CIContext()
+        guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else {
+            message = "截图失败"
+            return
+        }
+        UIImageWriteToSavedPhotosAlbum(UIImage(cgImage: cgImage), nil, nil, nil)
+        message = "截图已保存到相册"
+    }
+    #endif
+
+    // MARK: 上报（定制点 4 保留）
+
     private func reportProgress(detail: String) {
         guard let client = appState.makeClient() else { return }
         let seconds = currentSeconds()
         guard seconds - lastReportedSeconds >= 10 || detail == "手动上报" else { return }
         lastReportedSeconds = seconds
         let positionTicks = Int(seconds * 10_000_000)
+        let serverID = appState.serverConfig?.id.uuidString
+        WatchHistoryStore.shared.updatePosition(itemID: currentEpisode.id, serverID: serverID, seconds: seconds)
         Task {
             let ok = await appState.bridge.perform(.playbackProgress,
-                                                   itemID: item.id,
-                                                   itemName: item.name) {
-                try await client.reportPlaybackProgress(itemID: item.id,
+                                                   itemID: currentEpisode.id,
+                                                   itemName: currentEpisode.name) {
+                try await client.reportPlaybackProgress(itemID: currentEpisode.id,
                                                         positionTicks: positionTicks,
-                                                        runtimeTicks: item.runTimeTicks.map { $0 })
+                                                        runtimeTicks: currentEpisode.runTimeTicks.map { $0 })
                 return "上报 \(Int(seconds))s（\(detail)）"
             }
             message = ok ? "进度已上报" : "进度上报失败"
@@ -220,14 +879,45 @@ struct PlayerView: View {
         guard let client = appState.makeClient() else { return }
         let seconds = currentSeconds()
         let positionTicks = Int(seconds * 10_000_000)
+        let serverID = appState.serverConfig?.id.uuidString
+        WatchHistoryStore.shared.updatePosition(itemID: currentEpisode.id, serverID: serverID, seconds: seconds)
         Task {
             _ = await appState.bridge.perform(.playbackStop,
-                                              itemID: item.id,
-                                              itemName: item.name) {
-                try await client.reportPlaybackStopped(itemID: item.id, positionTicks: positionTicks)
+                                              itemID: currentEpisode.id,
+                                              itemName: currentEpisode.name) {
+                try await client.reportPlaybackStopped(itemID: currentEpisode.id, positionTicks: positionTicks)
                 return "停止于 \(Int(seconds))s"
             }
             player.pause()
         }
     }
 }
+
+// MARK: - iOS 视频层（AVPlayerLayer 承载）
+
+#if os(iOS)
+/// AVPlayerLayer 宿主 UIView：画中画 / 截图需要真实 layer；videoGravity 保持 aspect。
+private final class PlayerLayerUIView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+}
+
+private struct EmbyPlayerLayerView: UIViewRepresentable {
+    let player: AVPlayer
+    var onViewReady: (PlayerLayerUIView) -> Void
+
+    func makeUIView(context: Context) -> PlayerLayerUIView {
+        let view = PlayerLayerUIView()
+        view.playerLayer.videoGravity = .resizeAspect
+        onViewReady(view)
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerLayerUIView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+    }
+}
+#endif

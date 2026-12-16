@@ -1,30 +1,56 @@
 import SwiftUI
 import UIKit
 
-/// 条目详情页：信息展示 + 子条目（季/集） + 四项写操作入口
-/// （RemoteSearch 写回、元数据编辑、图片上传、加入播放列表）。
+/// 条目详情页（Phase B 增强版）：
+/// - 信息：演职员（People）、出品国家/工作室/分级、Imdb/TMDB/TVDB 标识、公众评分；
+/// - 选集 UI：电视剧 → 季度 Picker + 集数网格，点集进 PlayerView 并传 episodeQueue；
+/// - 章节（Chapters 字段，拿不到隐藏该节）；相似推荐（/Items/{id}/Similar，失败隐藏）；
+/// - 收藏（UserData.Played/Favorite 路径）与删除（DeleteItems，需服务器权限）；
+/// - 写操作四入口保留（RemoteSearch 写回、元数据编辑、图片上传、加入播放列表）；
+/// - 下载入队 + 弹幕文件导入（.json / 简易 .xml）。
 struct DetailView: View {
     let item: EmbyItem
 
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var danmakuStore = DanmakuStore.shared
 
     @State private var detail: EmbyItem?
     @State private var children: [EmbyItem] = []
     @State private var isLoadingChildren = false
     @State private var errorMessage: String?
 
+    // 选集（电视剧）
+    @State private var selectedSeasonID: String?
+    @State private var seasonEpisodes: [EmbyItem] = []
+    @State private var isLoadingEpisodes = false
+
+    // 相似推荐
+    @State private var similarItems: [EmbyItem] = []
+
+    // 写操作
     @State private var showEditSheet = false
     @State private var editName = ""
     @State private var editOverview = ""
-
     @State private var busyAction: String?
     @State private var actionMessage: String?
+    @State private var showDeleteConfirm = false
+    @State private var showDanmakuImporter = false
 
     private var flags: FeatureFlags { appState.featureFlags }
     private var bridge: EmbyLANWriteBridge { appState.bridge }
 
     private var displayedItem: EmbyItem { detail ?? item }
+
+    /// 电视剧季度列表（children 中的 Season）。
+    private var seasons: [EmbyItem] {
+        children.filter { $0.type == "Season" }
+    }
+
+    /// 当前季度的集数（按集号排序）。
+    private var sortedEpisodes: [EmbyItem] {
+        seasonEpisodes.sorted { ($0.episodeNumber ?? 0) < ($1.episodeNumber ?? 0) }
+    }
 
     var body: some View {
         ScrollView {
@@ -35,7 +61,10 @@ struct DetailView: View {
                     Text(overview)
                         .font(.body)
                 }
+                episodeSelectionSection
                 childrenSection
+                chaptersSection
+                similarSection
                 actionsSection
                 if let actionMessage {
                     Text(actionMessage)
@@ -55,17 +84,30 @@ struct DetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            if displayedItem.isPlayable {
-                ToolbarItem(placement: .primaryAction) {
-                    NavigationLink {
+            ToolbarItem(placement: .primaryAction) {
+                NavigationLink {
+                    // 电视剧：从第一集起播并带整季队列；其余直接播本体。
+                    if displayedItem.type == "Series", let first = sortedEpisodes.first {
+                        PlayerView(item: first, episodeQueue: sortedEpisodes)
+                    } else {
                         PlayerView(item: displayedItem)
-                    } label: {
-                        Label("播放", systemImage: "play.fill")
                     }
+                } label: {
+                    Label("播放", systemImage: "play.fill")
                 }
             }
         }
         .sheet(isPresented: $showEditSheet) { editSheet }
+        .confirmationDialog("删除条目", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+            Button("删除「\(displayedItem.name)」", role: .destructive) { deleteItem() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("需要服务器删除权限；删除后不可恢复。")
+        }
+        .fileImporter(isPresented: $showDanmakuImporter,
+                      allowedContentTypes: [.json, .xml, .plainText]) { result in
+            importDanmaku(from: result)
+        }
         .task { await loadDetail() }
     }
 
@@ -102,27 +144,75 @@ struct DetailView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            // 演职员（strings.xml 详情页语义：导演/演员）
+            if !displayedItem.directorNames.isEmpty {
+                Text("导演：\(displayedItem.directorNames.prefix(3).joined(separator: "、"))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if !displayedItem.actorNames.isEmpty {
+                Text("演员：\(displayedItem.actorNames.prefix(5).joined(separator: "、"))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            // 出品信息：国家 / 工作室 / 分级
+            productionLine
+            // Imdb / TMDB / TVDB 标识
+            if let ids = displayedItem.providerIds?.displayLine {
+                Text(ids)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
         }
     }
 
+    /// 出品国家 / 工作室 / 官方分级（字段缺失即整行隐藏）。
     @ViewBuilder
-    private var childrenSection: some View {
-        if isLoadingChildren {
-            ProgressView("加载子条目…")
-        } else if !children.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("子条目（\(children.count)）").font(.headline)
-                ForEach(children) { child in
-                    NavigationLink {
-                        DetailView(item: child)
-                    } label: {
-                        HStack {
-                            Image(systemName: child.type == "Season" ? "square.stack" : "play.rectangle")
-                            VStack(alignment: .leading) {
-                                Text(child.name)
-                                Text(child.metaLine)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+    private var productionLine: some View {
+        let country = displayedItem.productionCountries?.first
+        let studio = displayedItem.studios?.first
+        let rating = displayedItem.officialRating
+        if country != nil || studio != nil || rating != nil {
+            var parts: [String] = []
+            if let rating, !rating.isEmpty { parts.append(rating) }
+            if let country, !country.isEmpty { parts.append(country) }
+            if let studio, !studio.isEmpty { parts.append(studio) }
+            Text(parts.joined(separator: " · "))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: 选集 UI（电视剧）
+
+    @ViewBuilder
+    private var episodeSelectionSection: some View {
+        if displayedItem.type == "Series" {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("选集").font(.headline)
+                if !seasons.isEmpty {
+                    Picker("季度", selection: $selectedSeasonID) {
+                        ForEach(seasons) { season in
+                            Text(seasonLabel(season)).tag(Optional(season.id))
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .onChange(of: selectedSeasonID) { id in
+                        Task { await loadSeasonEpisodes(id) }
+                    }
+                }
+                if isLoadingEpisodes {
+                    ProgressView("加载剧集…")
+                } else if sortedEpisodes.isEmpty {
+                    Text("该季度暂无剧集").font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 10)],
+                              spacing: 10) {
+                        ForEach(sortedEpisodes) { episode in
+                            NavigationLink {
+                                PlayerView(item: episode, episodeQueue: sortedEpisodes)
+                            } label: {
+                                episodeRow(episode)
                             }
                         }
                     }
@@ -131,8 +221,140 @@ struct DetailView: View {
         }
     }
 
+    private func seasonLabel(_ season: EmbyItem) -> String {
+        if let number = season.seasonNumber {
+            return "第 \(number) 季"
+        }
+        return season.name
+    }
+
+    private func episodeRow(_ episode: EmbyItem) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "play.rectangle")
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(episode.name)
+                    .font(.footnote)
+                    .lineLimit(1)
+                if let number = episode.episodeNumber {
+                    Text("第 \(number) 集")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(8)
+        .background(Color.gray.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    // MARK: 子条目（非电视剧分面）
+
+    @ViewBuilder
+    private var childrenSection: some View {
+        if displayedItem.type != "Series" {
+            if isLoadingChildren {
+                ProgressView("加载子条目…")
+            } else if !children.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("子条目（\(children.count)）").font(.headline)
+                    ForEach(children) { child in
+                        NavigationLink {
+                            DetailView(item: child)
+                        } label: {
+                            HStack {
+                                Image(systemName: child.type == "Season" ? "square.stack" : "play.rectangle")
+                                VStack(alignment: .leading) {
+                                    Text(child.name)
+                                    Text(child.metaLine)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: 章节（拿不到隐藏；接入点 = BaseItemDto.Chapters）
+
+    @ViewBuilder
+    private var chaptersSection: some View {
+        if let chapters = displayedItem.chapters, !chapters.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("章节（\(chapters.count)）").font(.headline)
+                ForEach(chapters) { chapter in
+                    HStack {
+                        Image(systemName: "list.number")
+                            .foregroundStyle(.secondary)
+                        Text(chapter.displayTitle)
+                            .font(.footnote)
+                        Spacer()
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: 相似推荐（失败隐藏）
+
+    @ViewBuilder
+    private var similarSection: some View {
+        if let client = appState.makeClient(), !similarItems.isEmpty {
+            HorizontalPosterRow(title: "相似推荐",
+                                items: Array(similarItems.prefix(20)),
+                                client: client) { similar in
+                DetailView(item: similar)
+            }
+        }
+    }
+
+    // MARK: 操作区
+
     private var actionsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
+            Text("操作").font(.headline)
+
+            // 收藏 / 下载 / 删除
+            HStack(spacing: 12) {
+                Button {
+                    toggleFavorite()
+                } label: {
+                    Label(displayedItem.userData?.favorite == true ? "取消收藏" : "收藏",
+                          systemImage: displayedItem.userData?.favorite == true ? "heart.fill" : "heart")
+                }
+                .disabled(busyAction != nil)
+
+                Button {
+                    downloadItem()
+                } label: {
+                    Label("下载", systemImage: "arrow.down.circle")
+                }
+
+                Button(role: .destructive) {
+                    showDeleteConfirm = true
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
+                .disabled(busyAction != nil)
+            }
+            .font(.footnote)
+
+            Button {
+                showDanmakuImporter = true
+            } label: {
+                Label("导入弹幕文件", systemImage: "text.bubble")
+            }
+            .font(.footnote)
+
+            if let danmakuMessage = danmakuImportMessage {
+                Text(danmakuMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
             Text("写入 Emby（定制点 4）").font(.headline)
             FlowButtonsLayout {
                 Button {
@@ -173,6 +395,7 @@ struct DetailView: View {
             } label: {
                 Label("查看写入记录", systemImage: "clock.arrow.circlepath")
             }
+            .font(.footnote)
         }
     }
 
@@ -212,6 +435,26 @@ struct DetailView: View {
             errorMessage = error.localizedDescription
         }
         isLoadingChildren = false
+
+        // 电视剧：默认选中第一季并加载集数。
+        if displayedItem.type == "Series", let firstSeason = seasons.first {
+            selectedSeasonID = firstSeason.id
+            await loadSeasonEpisodes(firstSeason.id)
+        }
+
+        // 相似推荐：失败隐藏该节。
+        similarItems = (try? await client.fetchSimilar(itemID: item.id)) ?? []
+    }
+
+    private func loadSeasonEpisodes(_ seasonID: String?) async {
+        guard let client = appState.makeClient(), let seasonID else {
+            seasonEpisodes = []
+            return
+        }
+        isLoadingEpisodes = true
+        seasonEpisodes = (try? await client.fetchChildren(of: seasonID))?
+            .filter { $0.type == "Episode" } ?? []
+        isLoadingEpisodes = false
     }
 
     private func openEditSheet() {
@@ -290,6 +533,74 @@ struct DetailView: View {
             }
             busyAction = nil
             actionMessage = ok ? "播放列表写入成功" : "播放列表写入失败"
+        }
+    }
+
+    private func toggleFavorite() {
+        guard let client = appState.makeClient() else { return }
+        let target = !(displayedItem.userData?.favorite ?? false)
+        busyAction = target ? "正在收藏…" : "正在取消收藏…"
+        Task {
+            let ok = await bridge.perform(.favoriteToggle,
+                                          itemID: item.id,
+                                          itemName: displayedItem.name) {
+                try await client.setFavorite(itemID: item.id, favorite: target)
+                return target ? "已收藏" : "已取消收藏"
+            }
+            busyAction = nil
+            actionMessage = ok ? (target ? "收藏成功" : "已取消收藏") : "收藏操作失败"
+            if ok {
+                var userData = detail?.userData ?? EmbyUserData()
+                userData.favorite = target
+                detail?.userData = userData
+            }
+        }
+    }
+
+    private func deleteItem() {
+        guard let client = appState.makeClient() else { return }
+        busyAction = "正在删除…"
+        Task {
+            let ok = await bridge.perform(.deleteItem,
+                                          itemID: item.id,
+                                          itemName: item.name) {
+                try await client.deleteItem(id: item.id)
+                return "条目已删除"
+            }
+            busyAction = nil
+            if ok {
+                dismiss()
+            } else {
+                actionMessage = "删除失败（可能需要服务器删除权限）"
+            }
+        }
+    }
+
+    private func downloadItem() {
+        guard let client = appState.makeClient(),
+              let url = client.streamingURL(itemID: item.id) else { return }
+        DownloadManager.shared.enqueue(itemID: item.id,
+                                       name: displayedItem.name,
+                                       url: url)
+        actionMessage = "已加入下载队列"
+    }
+
+    private func importDanmaku(from result: Result<[URL], Error>) {
+        guard case .success(let url) = result else { return }
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url),
+              let comments = DanmakuStore.parse(data: data) else {
+            danmakuImportMessage = "文件中没有可用的弹幕。"
+            return
+        }
+        let truncated = Array(comments.prefix(DanmakuStore.renderLimit))
+        danmakuStore.save(truncated, for: item.id)
+        // strings.xml: danmaku_import_summary「已导入 %1$d 条弹幕，另有 %2$d 条未导入。」
+        if comments.count > DanmakuStore.renderLimit {
+            danmakuImportMessage = "已导入 \(truncated.count) 条弹幕，另有 \(comments.count - truncated.count) 条未导入（上限 \(DanmakuStore.renderLimit)）。"
+        } else {
+            danmakuImportMessage = "已导入 \(truncated.count) 条弹幕。"
         }
     }
 

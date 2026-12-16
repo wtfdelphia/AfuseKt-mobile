@@ -66,6 +66,11 @@ struct LibraryView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
 
+    /// 默认布局跟随设置（libraryGridLayout：true = 海报网格）。
+    init() {
+        _layout = State(initialValue: AppSettings.shared.libraryGridLayout ? .grid : .list)
+    }
+
     private var client: EmbyClient? { appState.makeClient() }
 
     var body: some View {
@@ -138,6 +143,8 @@ struct LibraryView: View {
         ToolbarItem(placement: .automatic) {
             Button {
                 layout = (layout == .grid) ? .list : .grid
+                // 手动切换后同步为默认布局，下次进入沿用（Phase B 设置对齐）。
+                AppSettings.shared.libraryGridLayout = (layout == .grid)
             } label: {
                 Image(systemName: layout == .grid ? "list.bullet" : "square.grid.2x2")
             }

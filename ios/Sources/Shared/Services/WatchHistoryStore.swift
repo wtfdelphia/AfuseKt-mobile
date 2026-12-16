@@ -12,6 +12,8 @@ struct LocalWatchRecord: Codable, Identifiable {
     /// 记录时所属服务器（serverID.uuidString）。
     /// nil = serverID 改造之前的旧记录（一次性归入当前服务器，见 adoptLegacyRecords）。
     var serverID: String?
+    /// 最近观看位置（秒；Phase B 续播记忆）。旧记录缺键解码为 nil。
+    var positionSeconds: Double?
     var lastWatched: Date
 }
 
@@ -41,12 +43,38 @@ final class WatchHistoryStore: ObservableObject {
                                         type: item.type,
                                         productionYear: item.productionYear,
                                         serverID: serverID,
+                                        positionSeconds: nil,
                                         lastWatched: Date()), at: 0)
         if updated.count > Self.limit {
             updated = Array(updated.prefix(Self.limit))
         }
         records = updated
         Self.encode(updated, to: defaults)
+    }
+
+    /// 更新观看位置（播放器定时上报时调用；续播记忆数据源）。
+    func updatePosition(itemID: String, serverID: String?, seconds: Double) {
+        var updated = false
+        let newRecords = records.map { record -> LocalWatchRecord in
+            guard record.itemID == itemID,
+                  (record.serverID == nil && serverID == nil) || record.serverID == serverID,
+                  seconds > 0 else { return record }
+            updated = true
+            var modified = record
+            modified.positionSeconds = seconds
+            return modified
+        }
+        guard updated else { return }
+        records = newRecords
+        Self.encode(records, to: defaults)
+    }
+
+    /// 最近观看位置（秒）；无记录返回 nil。
+    func position(itemID: String, serverID: String?) -> Double? {
+        records.first { record in
+            record.itemID == itemID &&
+            ((record.serverID == nil && serverID == nil) || record.serverID == serverID)
+        }?.positionSeconds
     }
 
     /// 旧记录（serverID == nil）一次性迁移：归入当前服务器。

@@ -101,6 +101,20 @@ struct EmbyItem: Codable, Identifiable, Hashable {
     var genres: [String]?
     /// 官方分级（家长分级展示用）。
     var officialRating: String?
+    /// 所属剧集 id（单集 → 季/剧集维度记忆与队列的关联键）。
+    var seriesID: String?
+    /// 演职员（/Items/{id} 的 People 字段；详情页展示导演/演员）。
+    var people: [EmbyPerson]?
+    /// Imdb / TMDB / TVDB 标识（详情页评分行展示）。
+    var providerIds: EmbyProviderIds?
+    /// 用户数据（已看 / 收藏；详情页收藏切换用）。
+    var userData: EmbyUserData?
+    /// 章节（拿到才展示，拿不到隐藏该节）。
+    var chapters: [EmbyChapter]?
+    /// 工作室（出品信息展示）。
+    var studios: [String]?
+    /// 出品国家（Emby/Jellyfin 字段差异大，缺失即隐藏）。
+    var productionCountries: [String]?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id"
@@ -116,6 +130,13 @@ struct EmbyItem: Codable, Identifiable, Hashable {
         case dateCreated = "DateCreated"
         case genres = "Genres"
         case officialRating = "OfficialRating"
+        case seriesID = "SeriesId"
+        case people = "People"
+        case providerIds = "ProviderIds"
+        case userData = "UserData"
+        case chapters = "Chapters"
+        case studios = "Studios"
+        case productionCountries = "Countries"
     }
 
     var runTimeMinutes: Int? {
@@ -145,6 +166,85 @@ struct EmbyItem: Codable, Identifiable, Hashable {
         if let minutes = runTimeMinutes, minutes > 0 { parts.append("\(minutes) 分钟") }
         if let rating = communityRating { parts.append(String(format: "★ %.1f", rating)) }
         return parts.joined(separator: " · ")
+    }
+
+    /// 导演名（People 中 Type == "Director"）。
+    var directorNames: [String] {
+        (people ?? []).filter { $0.type == "Director" }.map(\.name)
+    }
+
+    /// 演员名（People 中 Type == "Actor"，最多取前若干展示由调用方截断）。
+    var actorNames: [String] {
+        (people ?? []).filter { $0.type == "Actor" }.map(\.name)
+    }
+}
+
+// MARK: - 详情增强模型（Phase B §2）
+
+/// 演职员（BaseItemDto.People 元素）。
+struct EmbyPerson: Codable, Identifiable, Equatable {
+    /// Director / Actor / Writer 等。
+    var type: String?
+    var name: String
+
+    var id: String { "\(type ?? "-")|\(name)" }
+
+    enum CodingKeys: String, CodingKey {
+        case name = "Name"
+        case type = "Type"
+    }
+}
+
+/// 外部标识（BaseItemDto.ProviderIds）。
+struct EmbyProviderIds: Codable, Equatable {
+    var imdb: String?
+    var tmdb: String?
+    var tvdb: String?
+
+    enum CodingKeys: String, CodingKey {
+        case imdb = "Imdb"
+        case tmdb = "Tmdb"
+        case tvdb = "Tvdb"
+    }
+
+    /// 「Imdb: tt… · TMDB: …」信息行；全空返回 nil。
+    var displayLine: String? {
+        var parts: [String] = []
+        if let imdb, !imdb.isEmpty { parts.append("Imdb \(imdb)") }
+        if let tmdb, !tmdb.isEmpty { parts.append("TMDB \(tmdb)") }
+        if let tvdb, !tvdb.isEmpty { parts.append("TVDB \(tvdb)") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+/// 用户数据（BaseItemDto.UserData）。
+struct EmbyUserData: Codable, Equatable {
+    var played: Bool?
+    var favorite: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case played = "Played"
+        case favorite = "IsFavorite"
+    }
+}
+
+/// 章节（BaseItemDto.Chapters 元素；字段随 Emby 版本漂移，宽松解码）。
+struct EmbyChapter: Codable, Identifiable {
+    var name: String?
+    var startPositionTicks: Int?
+
+    var id: Int { startPositionTicks ?? -1 }
+
+    enum CodingKeys: String, CodingKey {
+        case name = "Name"
+        case startPositionTicks = "StartPositionTicks"
+    }
+
+    var displayTitle: String {
+        if let name, !name.isEmpty { return name }
+        guard let ticks = startPositionTicks else { return "章节" }
+        let seconds = ticks / 10_000_000
+        return String(format: "%02d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60)
     }
 }
 
@@ -223,6 +323,8 @@ struct WriteRecord: Codable, Identifiable {
         case playbackStop
         case playlistWrite
         case librarySync
+        case favoriteToggle
+        case deleteItem
 
         var label: String {
             switch self {
@@ -233,6 +335,8 @@ struct WriteRecord: Codable, Identifiable {
             case .playbackStop: return "停止上报"
             case .playlistWrite: return "播放列表写入"
             case .librarySync: return "资源库同步"
+            case .favoriteToggle: return "收藏切换"
+            case .deleteItem: return "删除条目"
             }
         }
 
@@ -245,6 +349,8 @@ struct WriteRecord: Codable, Identifiable {
             case .playbackStop: return "stop.fill"
             case .playlistWrite: return "list.bullet"
             case .librarySync: return "arrow.triangle.2.circlepath"
+            case .favoriteToggle: return "heart"
+            case .deleteItem: return "trash"
             }
         }
     }
