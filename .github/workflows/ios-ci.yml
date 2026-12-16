@@ -19,7 +19,7 @@ concurrency:
 jobs:
   build:
     name: Build iOS + tvOS（编译验证）
-    runs-on: macos-latest
+    runs-on: macos-latest-large
     steps:
       - uses: actions/checkout@v4
 
@@ -56,7 +56,7 @@ jobs:
     name: Package 未签名二进制产物
     needs: build
     if: github.event_name != 'pull_request'
-    runs-on: macos-latest
+    runs-on: macos-latest-large
     steps:
       - uses: actions/checkout@v4
 
