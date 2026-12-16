@@ -1,9 +1,12 @@
 name: iOS CI
 
-# 所有二进制构建都在 GitHub Actions（macOS runner）完成：
-#   build   —— XcodeGen 生成工程 + xcodebuild 编译 iOS/tvOS 两个 target（模拟器、免签名），做编译验证
-#   package —— archive 两个 target 并打包为未签名 zip（Payload/*.app），作为 CI 产物上传
+# 所有二进制构建都在 GitHub Actions（macOS runner）完成，单 job 减少 runner 占用：
+#   build   —— XcodeGen 生成工程 + xcodebuild 编译 iOS/tvOS 两个 target（模拟器、免签名）
+#   package —— 同一 job 内 archive 两个 target 并打包为未签名 zip（Payload/*.app）上传工件
 # 本地只需源码；.xcodeproj / Info.plist / 构建产物均由 CI 生成。
+#
+# 注：macOS arm64 标准池容量紧张，新 run 首个 attempt 常排队 ~15min 被取消，rerun 即可；
+#     macos-latest-large 需要账户 spending limit 支持（当前 billing 报 payment/limit 问题）。
 
 on:
   push:
@@ -17,9 +20,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Build iOS + tvOS（编译验证）
-    runs-on: macos-latest-large
+  build-and-package:
+    name: Build + Package（iOS/tvOS）
+    runs-on: macos-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -52,22 +56,9 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGN_IDENTITY=
 
-  package:
-    name: Package 未签名二进制产物
-    needs: build
-    if: github.event_name != 'pull_request'
-    runs-on: macos-latest-large
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Generate Xcode project
-        working-directory: ios
-        run: xcodegen generate
-
+      # ── package（PR 只编译验证，不打包）──
       - name: Archive iOS (unsigned)
+        if: github.event_name != 'pull_request'
         working-directory: ios
         run: |
           xcodebuild archive \
@@ -81,6 +72,7 @@ jobs:
             CODE_SIGN_IDENTITY=
 
       - name: Archive tvOS (unsigned)
+        if: github.event_name != 'pull_request'
         working-directory: ios
         run: |
           xcodebuild archive \
@@ -94,6 +86,7 @@ jobs:
             CODE_SIGN_IDENTITY=
 
       - name: Collect .app into unsigned zips
+        if: github.event_name != 'pull_request'
         working-directory: ios
         run: |
           set -eu
@@ -108,6 +101,7 @@ jobs:
           done
 
       - name: Upload artifacts
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: afusekt-swift-unsigned-${{ github.sha }}

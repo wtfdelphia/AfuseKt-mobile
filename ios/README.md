@@ -91,13 +91,21 @@ open AfusektSwift.xcodeproj
 ## CI（GitHub Actions，二进制构建全部在云端）
 
 工作流：[.github/workflows/ios-ci.yml](../.github/workflows/ios-ci.yml)（仓库根目录），
-触发条件为 push/PR 到 `dev`、`main` 及手动 dispatch：
+触发条件为 push/PR 到 `dev`、`main` 及手动 dispatch。**单 job `build-and-package`**
+（macOS runner，减少 runner 占用），步骤：
 
-| Job | 做什么 | 产物 |
-|---|---|---|
-| `build` | macOS runner 上 `brew install xcodegen` → `xcodegen generate` → `xcodebuild build` 编译 iOS + tvOS 两个 target（模拟器、免签名），做编译验证 | 无（仅验证） |
-| `package` | `xcodebuild archive` Release 归档两个 target（免签名），收集 `.app` 打包 | `AfusektSwift-iOS-unsigned.zip`、`AfusektSwift-tvOS-unsigned.zip`（Payload/*.app，Actions Artifacts） |
+1. `brew install xcodegen` → `xcodegen generate` 生成工程；
+2. `xcodebuild build` 编译 iOS + tvOS 两个 target（模拟器、免签名），编译验证；
+3. （PR 跳过以下打包步骤）`xcodebuild archive` Release 归档两个 target（免签名），
+   收集 `.app` 打包为 `AfusektSwift-iOS-unsigned.zip`、`AfusektSwift-tvOS-unsigned.zip`
+   上传 Actions Artifacts。
 
-因此 `.xcodeproj`、`Info/`、构建产物都不入库（见 `.gitignore`）；
-`project.yml` 已声明显式 scheme `AfusektSwift-iOS` / `AfusektSwift-tvOS` 供 CI 使用。
-真机分发签名（证书/描述文件/Team）后续可加 secrets 扩展 `package` job。
+已知坑：
+
+- macOS arm64 标准池容量紧张，新 run 的首个 attempt 常排队 ~15 分钟后被取消，
+  **rerun 即可**；`macos-latest-large` 大容量池需要账户 spending limit 支持
+  （当前账户 billing 报 payment/limit 问题，开通后可改回 large 免排队）。
+- 因此 `.xcodeproj`、`Info/`、构建产物都不入库（见 `.gitignore`）；
+  `project.yml` 已声明显式 scheme `AfusektSwift-iOS` / `AfusektSwift-tvOS` 供 CI 使用。
+
+真机分发签名（证书/描述文件/Team）后续可加 secrets 扩展打包步骤。
