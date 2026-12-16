@@ -75,6 +75,19 @@ struct SettingsView: View {
                 }
             }
             #if os(iOS)
+            // 官方账号入口（G1）：登录状态行 + AccountView
+            // （isLoggedIn 非 Observable——返回设置页时下次进入刷新，可接受）。
+            NavigationLink {
+                AccountView()
+            } label: {
+                HStack {
+                    Label("官方账号", systemImage: "person.crop.circle")
+                    Spacer()
+                    Text(appState.accountService.isLoggedIn ? "已登录" : "未登录")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
             NavigationLink {
                 MembershipView()
             } label: {

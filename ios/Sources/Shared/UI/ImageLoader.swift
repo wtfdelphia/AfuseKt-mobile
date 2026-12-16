@@ -118,6 +118,8 @@ struct CachedPosterImage: View {
 
 /// 海报单元：图片 + 名称 + 信息行（网格 / 横向行共用）。
 /// - 评分角标：ratingBadgeEnabled 开启且有 CommunityRating 时右下角显示 ★ 评分；
+/// - 已看角标（G3）：UserData.Played == true 时右上角 checkmark.circle.fill；
+/// - 在播进度条（G3）：playbackPositionTicks / runTimeTicks 底部绿色进度；
 /// - 艺术图优先（preferArtwork）：当前统一走 itemImageURL 海报接口，
 ///   接入点在此处——后续可按设置改走 fanart/logo 图片接口（仅存设置未接后端）。
 struct PosterCell: View {
@@ -143,20 +145,65 @@ struct PosterCell: View {
         }
     }
 
-    /// 海报 + 评分角标（覆盖层；设置关闭或无评分时退化为纯海报）。
+    /// 海报 + 角标/进度覆盖层（各组件独立条件，缺省即隐藏）。
     private var posterWithBadge: some View {
-        poster.overlay(alignment: .bottomTrailing) {
-            if settings.ratingBadgeEnabled,
-               let rating = item.communityRating, rating > 0 {
-                Text(String(format: "★ %.1f", rating))
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.black.opacity(0.6)))
-                    .foregroundStyle(.yellow)
-                    .padding(4)
-            }
+        poster
+            .overlay(alignment: .bottomTrailing) { ratingBadge }
+            .overlay(alignment: .topTrailing) { playedBadge }
+            .overlay(alignment: .bottom) { progressBar }
+    }
+
+    /// 评分角标（设置关闭或无评分时隐藏）。
+    @ViewBuilder
+    private var ratingBadge: some View {
+        if settings.ratingBadgeEnabled,
+           let rating = item.communityRating, rating > 0 {
+            Text(String(format: "★ %.1f", rating))
+                .font(.caption2.bold())
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.black.opacity(0.6)))
+                .foregroundStyle(.yellow)
+                .padding(4)
         }
+    }
+
+    /// 已看角标（G3：UserData.Played）。
+    @ViewBuilder
+    private var playedBadge: some View {
+        if item.userData?.played == true {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.headline)
+                .foregroundStyle(.green)
+                .padding(4)
+                .background(Circle().fill(Color.black.opacity(0.55)))
+                .padding(4)
+                .accessibilityLabel("已观看")
+        }
+    }
+
+    /// 在播进度条（G3：底部绿色；已看或无进度时隐藏）。
+    @ViewBuilder
+    private var progressBar: some View {
+        if let fraction = playbackFraction, fraction > 0.001, fraction < 0.999 {
+            GeometryReader { geo in
+                ZStack(alignment: .bottomLeading) {
+                    Color.black.opacity(0.35)
+                    Color.green.frame(width: geo.size.width * fraction)
+                }
+                .frame(height: 3)
+            }
+            .allowsHitTesting(false)
+            .clipShape(Capsule())
+        }
+    }
+
+    /// 在播比例：已看 = 1；否则 playbackPositionTicks / runTimeTicks。
+    private var playbackFraction: Double? {
+        if item.userData?.played == true { return 1 }
+        guard let position = item.userData?.playbackPositionTicks, position > 0,
+              let runtime = item.runTimeTicks, runtime > 0 else { return nil }
+        return min(1, Double(position) / Double(runtime))
     }
 
     @ViewBuilder

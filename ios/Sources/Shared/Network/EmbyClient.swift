@@ -258,7 +258,7 @@ final class EmbyClient {
         // Phase B 详情增强：一次拉全 People/ProviderIds/UserData/Chapters/出品信息。
         try await getJSON("emby/Users/\(config.userID)/Items/\(id)",
                           query: [URLQueryItem(name: "Fields",
-                                               value: "People,ProviderIds,UserData,Chapters,Studios,Countries,Genres,OfficialRating,Overview,ProductionYear,RunTimeTicks,CommunityRating,DateCreated,SeriesId")],
+                                               value: "People,ProviderIds,UserData,Chapters,Studios,Countries,Genres,OfficialRating,Overview,ProductionYear,RunTimeTicks,CommunityRating,DateCreated,SeriesId,MediaStreams")],
                           as: EmbyItem.self)
     }
 
@@ -289,6 +289,12 @@ final class EmbyClient {
     func setFavorite(itemID: String, favorite: Bool) async throws {
         _ = try await send(method: favorite ? "POST" : "DELETE",
                            path: "emby/Users/\(config.userID)/FavoriteItems/\(itemID)")
+    }
+
+    /// 标记已看 / 未看（G3：POST | DELETE /Users/{u}/PlayedItems/{id}）。
+    func setPlayed(itemID: String, played: Bool) async throws {
+        _ = try await send(method: played ? "POST" : "DELETE",
+                           path: "emby/Users/\(config.userID)/PlayedItems/\(itemID)")
     }
 
     /// 聚合搜索（PRO 功能）：电影 + 剧集 + 集，跨全库递归。

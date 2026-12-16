@@ -10,6 +10,39 @@ struct OfficialAccount: Codable, Equatable {
     var tier: String?
 }
 
+/// 官方账号设备（G1 设备管理；字段名按 Retrofit 形状宽松解码）。
+struct OfficialAccountDevice: Codable, Equatable, Identifiable {
+    var deviceID: String
+    var name: String?
+
+    var id: String { deviceID }
+
+    private enum CodingKeys: String, CodingKey {
+        case deviceId = "DeviceId"
+        case deviceIdAlt = "device_id"
+        case deviceIdLower = "id"
+        case name = "Name"
+        case nameAlt = "name"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        deviceID = try container.decodeIfPresent(String.self, forKey: .deviceId)
+            ?? try container.decodeIfPresent(String.self, forKey: .deviceIdAlt)
+            ?? try container.decodeIfPresent(String.self, forKey: .deviceIdLower)
+            ?? UUID().uuidString
+        name = try container.decodeIfPresent(String.self, forKey: .name)
+            ?? try container.decodeIfPresent(String.self, forKey: .nameAlt)
+    }
+}
+
+/// 登录结果（G1）：直接拿到 token，或服务器要求二步验证码
+/// （strings.xml: otp_code「二步验证码」）。
+enum AccountLoginResult: Equatable {
+    case success(OfficialAccount)
+    case twoFactorRequired
+}
+
 struct WatchHistoryEntry: Codable, Equatable {
     var itemID: String
     var itemName: String
@@ -21,7 +54,7 @@ struct WatchHistoryEntry: Codable, Equatable {
 protocol OfficialAccountService {
     var isLoggedIn: Bool { get }
     func currentAccount() async -> OfficialAccount?
-    func login(username: String, password: String) async throws -> OfficialAccount
+    func login(username: String, password: String, otpCode: String?) async throws -> AccountLoginResult
     func logout() async
     /// 移动端把资源库推送到账号服务器，TV 端再拉取（Android 版行为）。
     func pushLibrary(items: [EmbyItem]) async throws
@@ -36,17 +69,45 @@ final class RemoteOfficialAccountService: OfficialAccountService {
 
     private let baseURL: URL
     private let session: URLSession
-    private let tokenStoreKey = "afusekt.account.token"
+    /// 旧版 token 键（一次性迁移进 Keychain 后删除）。
+    private static let legacyTokenKey = "afusekt.account.token"
+    private static let emailKey = "afusekt.account.email"
 
     private(set) var token: String? {
-        didSet { UserDefaults.standard.set(token, forKey: tokenStoreKey) }
+        didSet {
+            // G1：token 走共享 Keychain（service afusekt.official.account）。
+            if let token {
+                SecretStore.shared.set(token,
+                                       service: SecretStore.Service.officialAccount,
+                                       account: "token")
+            } else {
+                SecretStore.shared.remove(service: SecretStore.Service.officialAccount,
+                                          account: "token")
+            }
+        }
+    }
+
+    /// 登录邮箱（非敏感，UserDefaults 即可；状态卡展示用）。
+    private(set) var email: String? {
+        didSet { UserDefaults.standard.set(email, forKey: Self.emailKey) }
     }
 
     init(baseURL: URL = RemoteOfficialAccountService.defaultBaseURL,
          session: URLSession = .shared) {
         self.baseURL = baseURL
         self.session = session
-        self.token = UserDefaults.standard.string(forKey: tokenStoreKey)
+        self.email = UserDefaults.standard.string(forKey: Self.emailKey)
+        // 一次性迁移：旧 UserDefaults token → Keychain（G1）。
+        if let stored = SecretStore.shared.get(service: SecretStore.Service.officialAccount,
+                                               account: "token") {
+            self.token = stored
+        } else if let legacy = UserDefaults.standard.string(forKey: Self.legacyTokenKey),
+                  !legacy.isEmpty {
+            self.token = legacy
+            UserDefaults.standard.removeObject(forKey: Self.legacyTokenKey)
+        } else {
+            self.token = nil
+        }
     }
 
     var isLoggedIn: Bool { token != nil }
@@ -55,23 +116,91 @@ final class RemoteOfficialAccountService: OfficialAccountService {
         try? await request(path: "api/account/me", method: "GET", body: nil, as: OfficialAccount.self)
     }
 
-    func login(username: String, password: String) async throws -> OfficialAccount {
-        struct LoginBody: Encodable { var username: String; var password: String }
+    /// 登录（G1）：服务器返回 token 直接成功；twoFactorRequired 时回
+    /// .twoFactorRequired 让 UI 出「二步验证码」输入（otp_code）。
+    func login(username: String, password: String, otpCode: String? = nil) async throws -> AccountLoginResult {
+        struct LoginBody: Encodable {
+            var username: String
+            var password: String
+            var otpCode: String?
+
+            enum CodingKeys: String, CodingKey {
+                case username
+                case password
+                case otpCode = "OtpCode"
+            }
+        }
         struct LoginResponse: Decodable {
-            var token: String
-            var account: OfficialAccount
+            var token: String?
+            var twoFactorRequired: Bool?
+            var account: OfficialAccount?
         }
         let response: LoginResponse = try await request(
             path: "api/account/login",
             method: "POST",
-            body: try JSONEncoder().encode(LoginBody(username: username, password: password)),
+            body: try JSONEncoder().encode(LoginBody(username: username,
+                                                     password: password,
+                                                     otpCode: otpCode)),
             as: LoginResponse.self)
-        token = response.token
-        return response.account
+        email = username
+        if let account = response.account, let token = response.token {
+            self.token = token
+            return .success(account)
+        }
+        if response.twoFactorRequired == true {
+            return .twoFactorRequired
+        }
+        throw EmbyError.transport("登录响应缺少 token")
+    }
+
+    /// 注册（G1；服务器无该端点时抛错，UI 保留按钮并提示）。
+    func register(email: String, password: String) async throws -> OfficialAccount {
+        struct RegisterBody: Encodable { var email: String; var password: String }
+        struct RegisterResponse: Decodable { var account: OfficialAccount? }
+        let response: RegisterResponse = try await request(
+            path: "api/account/register",
+            method: "POST",
+            body: try JSONEncoder().encode(RegisterBody(email: email, password: password)),
+            as: RegisterResponse.self)
+        if let account = response.account { return account }
+        throw EmbyError.transport("注册响应缺少账号")
+    }
+
+    /// 设备列表（G1 设备管理；服务器无该端点时抛错 → UI 隐藏该节）。
+    func fetchDevices() async throws -> [OfficialAccountDevice] {
+        try await request(path: "api/account/devices", method: "GET", body: nil,
+                          as: [OfficialAccountDevice].self)
+    }
+
+    /// 删除设备（strings.xml: delete_device「删除设备」）。
+    func deleteDevice(_ device: OfficialAccountDevice) async throws {
+        struct Ack: Decodable { var ok: Bool? }
+        _ = try await request(path: "api/account/devices/\(device.deviceID)",
+                              method: "DELETE", body: nil, as: Ack.self)
+    }
+
+    /// 修改邮箱（strings.xml: change_email_title「修改邮箱」；端点 best-effort）。
+    func updateEmail(_ newEmail: String) async throws {
+        struct Body: Encodable { var email: String }
+        struct Ack: Decodable { var ok: Bool? }
+        _ = try await request(path: "api/account/email", method: "PUT",
+                              body: try JSONEncoder().encode(Body(email: newEmail)),
+                              as: Ack.self)
+        email = newEmail
+    }
+
+    /// 修改密码（端点 best-effort）。
+    func updatePassword(_ newPassword: String) async throws {
+        struct Body: Encodable { var password: String }
+        struct Ack: Decodable { var ok: Bool? }
+        _ = try await request(path: "api/account/password", method: "PUT",
+                              body: try JSONEncoder().encode(Body(password: newPassword)),
+                              as: Ack.self)
     }
 
     func logout() async {
         token = nil
+        email = nil
     }
 
     func pushLibrary(items: [EmbyItem]) async throws {
@@ -124,8 +253,9 @@ final class NoLoginAccountService: OfficialAccountService {
         OfficialAccount(userID: "local", displayName: "本地用户", roles: ["official"], tier: "pro")
     }
 
-    func login(username: String, password: String) async throws -> OfficialAccount {
-        await currentAccount() ?? OfficialAccount(userID: "local", displayName: "本地用户", roles: [], tier: nil)
+    func login(username: String, password: String, otpCode: String?) async throws -> AccountLoginResult {
+        .success(await currentAccount()
+            ?? OfficialAccount(userID: "local", displayName: "本地用户", roles: [], tier: nil))
     }
 
     func logout() async {}

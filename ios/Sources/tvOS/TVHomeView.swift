@@ -22,6 +22,8 @@ struct TVHomeView: View {
 
 private struct TVLibraryScreen: View {
     @ObservedObject private var bridge = EmbyLANWriteBridge.shared
+    /// 发送到 TV 接收端（G4：发现手机 NWListener 后拉取载荷）。
+    @ObservedObject private var sendReceiver = SendToTVReceiver.shared
     @StateObject private var appState = AppState()
 
     @State private var items: [EmbyItem] = []
@@ -37,6 +39,10 @@ private struct TVLibraryScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     headerRow
+                    // 「来自手机」横排（G4：接收即显示，点按进详情）。
+                    if !sendReceiver.received.isEmpty {
+                        sentFromPhoneRow
+                    }
                     libraryGrid
                 }
                 .padding(.horizontal, 40)
@@ -44,7 +50,22 @@ private struct TVLibraryScreen: View {
             }
         }
         .navigationTitle("Afusekt TV")
-        .task { await loadLibrary() }
+        .task {
+            SendToTVReceiver.shared.start()
+            await loadLibrary()
+        }
+    }
+
+    /// 「来自手机」横排（G4）：载荷合成最小 EmbyItem（type=Video），
+    /// 海报走 Emby 同 ID 图片接口（拿不到即占位图）。
+    private var sentFromPhoneRow: some View {
+        let client = bridge.serverConfig.map { EmbyClient(config: $0) }
+        let items = sendReceiver.received.map { payload in
+            EmbyItem(id: payload.itemID, name: payload.name, type: "Video")
+        }
+        return HorizontalPosterRow(title: "来自手机", items: items, client: client) { item in
+            TVDetailWrapper(item: item)
+        }
     }
 
     private var headerRow: some View {

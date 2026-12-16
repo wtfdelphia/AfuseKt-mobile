@@ -10,6 +10,8 @@ import UIKit
 /// - 下载入队 + 弹幕文件导入（.json / 简易 .xml）。
 struct DetailView: View {
     let item: EmbyItem
+    /// G2「其他版本」跳转：指定来源服务器（nil = 当前服务器）。
+    var server: EmbyServerConfig? = nil
 
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
@@ -28,6 +30,8 @@ struct DetailView: View {
 
     // 相似推荐
     @State private var similarItems: [EmbyItem] = []
+    // 其他版本（G2 多服务版本：跨服务同名条目，按码率降序）
+    @State private var otherVersions: [VersionMatch] = []
 
     // 写操作
     @State private var showEditSheet = false
@@ -48,6 +52,12 @@ struct DetailView: View {
     private var bridge: EmbyLANWriteBridge { appState.bridge }
 
     private var displayedItem: EmbyItem { detail ?? item }
+
+    /// 本详情页客户端（G2）：server 非 nil 时构建对应服务器客户端，
+    /// 否则维持现状走当前服务器（appState.makeClient）。
+    private var embyClient: EmbyClient? {
+        server.map { EmbyClient(config: $0) } ?? embyClient
+    }
 
     /// 电视剧季度列表（children 中的 Season）。
     private var seasons: [EmbyItem] {
@@ -71,6 +81,7 @@ struct DetailView: View {
                 episodeSelectionSection
                 childrenSection
                 chaptersSection
+                otherVersionsSection
                 similarSection
                 actionsSection
                 if let actionMessage {
@@ -135,7 +146,7 @@ struct DetailView: View {
 
     private var header: some View {
         Group {
-            if let client = appState.makeClient(),
+            if let client = embyClient,
                let url = client.itemImageURL(itemID: displayedItem.id, type: "Primary", maxWidth: 480) {
                 AsyncImage(url: url) { image in
                     image.resizable().aspectRatio(contentMode: .fit)
@@ -159,6 +170,12 @@ struct DetailView: View {
             Text(displayedItem.metaLine)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+            // 已看徽标（G3：strings.xml already_see「已观看」）。
+            if displayedItem.userData?.played == true {
+                Label("已观看", systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+            }
             if let series = displayedItem.seriesName, !series.isEmpty {
                 Text("所属剧集：\(series)")
                     .font(.caption)
@@ -318,11 +335,82 @@ struct DetailView: View {
         }
     }
 
+    // MARK: 其他版本（G2；开关关或单服务器隐藏）
+
+    /// 「其他版本」候选（跨服务同名条目）。
+    private struct VersionMatch: Identifiable {
+        var server: EmbyServerConfig
+        var item: EmbyItem
+
+        var id: String { "\(server.id.uuidString)|\(item.id)" }
+        var bitrate: Int? { item.bitrate }
+    }
+
+    @ViewBuilder
+    private var otherVersionsSection: some View {
+        if flags.multiServiceVersions, !otherVersions.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("其他版本（\(otherVersions.count)）").font(.headline)
+                ForEach(otherVersions) { match in
+                    NavigationLink {
+                        DetailView(item: match.item, server: match.server)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "film.stack")
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(match.item.name)
+                                    .font(.footnote)
+                                    .lineLimit(1)
+                                // 服务名 · 码率 · 容器（strings.xml:
+                                // multiple_server_version_tip「在详情展示其他服务相关资源，按码率大小排序」）。
+                                Text("\(match.server.name) · \(match.item.versionMetaLine)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 跨服务同名搜索：TaskGroup 并行，同名（忽略大小写）条目按码率降序。
+    private func loadOtherVersions() async {
+        guard flags.multiServiceVersions else { otherVersions = []; return }
+        let servers = appState.serverManager.servers
+        guard servers.count >= 2 else { otherVersions = []; return }
+        let currentServerID = server?.id ?? appState.serverManager.currentServer?.id
+        let name = displayedItem.name
+        let selfID = displayedItem.id
+        var collected: [VersionMatch] = []
+        await withTaskGroup(of: [VersionMatch].self) { group in
+            for candidate in servers {
+                group.addTask {
+                    let searchClient = EmbyClient(config: candidate)
+                    let found = (try? await searchClient.fetchSearchResults(term: name)) ?? []
+                    return found.compactMap { item in
+                        guard item.name.compare(name, options: .caseInsensitive)
+                                == .orderedSame else { return nil }
+                        // 排除当前服务器上的本条目。
+                        if item.id == selfID, candidate.id == currentServerID { return nil }
+                        return VersionMatch(server: candidate, item: item)
+                    }
+                }
+            }
+            for await partial in group { collected.append(contentsOf: partial) }
+        }
+        guard !Task.isCancelled else { return }
+        otherVersions = collected.sorted { ($0.bitrate ?? 0) > ($1.bitrate ?? 0) }
+    }
+
     // MARK: 相似推荐（失败隐藏）
 
     @ViewBuilder
     private var similarSection: some View {
-        if let client = appState.makeClient(), !similarItems.isEmpty {
+        if let client = embyClient, !similarItems.isEmpty {
             HorizontalPosterRow(title: "相似推荐",
                                 items: Array(similarItems.prefix(20)),
                                 client: client) { similar in
@@ -337,13 +425,24 @@ struct DetailView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("操作").font(.headline)
 
-            // 收藏 / 下载 / 删除
+            // 收藏 / 观看状态 / 下载 / 删除
             HStack(spacing: 12) {
                 Button {
                     toggleFavorite()
                 } label: {
                     Label(displayedItem.userData?.favorite == true ? "取消收藏" : "收藏",
                           systemImage: displayedItem.userData?.favorite == true ? "heart.fill" : "heart")
+                }
+                .disabled(busyAction != nil)
+
+                // 标记已看 / 未看（G3：PlayedItems POST/DELETE）。
+                Button {
+                    togglePlayed()
+                } label: {
+                    Label(displayedItem.userData?.played == true ? "标记未看" : "标记已看",
+                          systemImage: displayedItem.userData?.played == true
+                          ? "arrow.uturn.backward.circle"
+                          : "checkmark.circle")
                 }
                 .disabled(busyAction != nil)
 
@@ -368,6 +467,18 @@ struct DetailView: View {
                 Label("导入弹幕文件", systemImage: "text.bubble")
             }
             .font(.footnote)
+
+            // 发送到 TV（G4：LAN 通道优先，兜底播放列表「来自 iPhone」）。
+            Button {
+                sendToTV()
+            } label: {
+                HStack {
+                    if busyAction == "正在发送到 TV…" { ProgressView() }
+                    Label("发送到 TV", systemImage: "tv")
+                }
+            }
+            .font(.footnote)
+            .disabled(busyAction != nil)
 
             // 一键获取详情（Phase C C4：TMDB 匹配 → 回填建议 → 确认后写回 Emby）。
             Button {
@@ -456,7 +567,7 @@ struct DetailView: View {
     // MARK: 行为
 
     private func loadDetail() async {
-        guard let client = appState.makeClient() else { return }
+        guard let client = embyClient else { return }
         isLoadingChildren = true
         do {
             async let detailTask = client.fetchItem(id: item.id)
@@ -476,10 +587,13 @@ struct DetailView: View {
 
         // 相似推荐：失败隐藏该节。
         similarItems = (try? await client.fetchSimilar(itemID: item.id)) ?? []
+
+        // 其他版本（G2）：跨服务同名搜索（开关关/单服务器直接隐藏）。
+        await loadOtherVersions()
     }
 
     private func loadSeasonEpisodes(_ seasonID: String?) async {
-        guard let client = appState.makeClient(), let seasonID else {
+        guard let client = embyClient, let seasonID else {
             seasonEpisodes = []
             return
         }
@@ -496,7 +610,7 @@ struct DetailView: View {
     }
 
     private func applyRemoteSearch() {
-        guard let client = appState.makeClient() else { return }
+        guard let client = embyClient else { return }
         busyAction = "正在写回刮削结果…"
         Task {
             let ok = await bridge.perform(.remoteSearchApply,
@@ -579,7 +693,7 @@ struct DetailView: View {
     }
 
     private func applyTmdbSuggestion() {
-        guard let client = appState.makeClient(), let suggestion = tmdbSuggestion else { return }
+        guard let client = embyClient, let suggestion = tmdbSuggestion else { return }
         busyAction = "正在写回 TMDB 详情…"
         let year = suggestion.year.flatMap(Int.init)
         Task {
@@ -603,7 +717,7 @@ struct DetailView: View {
     }
 
     private func updateMetadata() {
-        guard let client = appState.makeClient() else { return }
+        guard let client = embyClient else { return }
         busyAction = "正在更新元数据…"
         Task {
             let ok = await bridge.perform(.metadataUpdate,
@@ -622,7 +736,7 @@ struct DetailView: View {
     }
 
     private func uploadPoster() {
-        guard let client = appState.makeClient() else { return }
+        guard let client = embyClient else { return }
         busyAction = "正在上传海报…"
         let png = Self.renderPosterPNG(title: displayedItem.name)
         Task {
@@ -641,7 +755,7 @@ struct DetailView: View {
     }
 
     private func addToPlaylist() {
-        guard let client = appState.makeClient() else { return }
+        guard let client = embyClient else { return }
         busyAction = "正在写入播放列表…"
         Task {
             let ok = await bridge.perform(.playlistWrite,
@@ -656,8 +770,66 @@ struct DetailView: View {
         }
     }
 
+    /// 发送到 TV（G4）：优先 LAN 通道（SendToTVHost NWListener）；
+    /// 未就绪走兜底——写 Emby 播放列表「来自 iPhone」；两路都记 WriteBridge。
+    private func sendToTV() {
+        guard let client = embyClient else { return }
+        let payload = SendPayload(itemID: displayedItem.id,
+                                  name: displayedItem.name,
+                                  artworkURL: client.itemImageURL(itemID: displayedItem.id,
+                                                                  type: "Primary",
+                                                                  maxWidth: 480)?.absoluteString,
+                                  sentAt: Date())
+        busyAction = "正在发送到 TV…"
+        Task {
+            let host = SendToTVHost.shared
+            let delivered = host.send(payload)
+            let ok = await bridge.perform(.sendToTV,
+                                          itemID: displayedItem.id,
+                                          itemName: displayedItem.name) {
+                if delivered {
+                    return "LAN 通道已入队（pending \(host.pendingCount)）"
+                }
+                // 兜底：LAN 不通写播放列表（strings.xml: tmdb_send_to_tv_failed 语义）。
+                _ = try await client.savePlaylist(name: SendToTVService.fallbackPlaylistName,
+                                                  itemIDs: [displayedItem.id])
+                return "LAN 未就绪，已写入播放列表「来自 iPhone」"
+            }
+            busyAction = nil
+            actionMessage = ok
+                ? (delivered
+                    ? "已发送到 TV"
+                    : "已写入播放列表「来自 iPhone」（发送失败。请确认手机和 TV 在同一局域网）")
+                : "发送失败。请确认手机和 TV 在同一局域网，并重试。"
+        }
+    }
+
+    /// 标记已看 / 未看（G3：PlayedItems POST/DELETE；WriteBridge 记一次写入）。
+    private func togglePlayed() {
+        guard let client = embyClient else { return }
+        let target = !(displayedItem.userData?.played ?? false)
+        busyAction = target ? "正在标记已看…" : "正在标记未看…"
+        Task {
+            let ok = await bridge.perform(.playedToggle,
+                                          itemID: displayedItem.id,
+                                          itemName: displayedItem.name) {
+                try await client.setPlayed(itemID: displayedItem.id, played: target)
+                return target ? "已标记已看" : "已标记未看"
+            }
+            busyAction = nil
+            actionMessage = ok ? (target ? "已标记已看" : "已标记未看") : "观看状态写入失败"
+            if ok {
+                // 本地即时更新（服务端 UserData 持久化，杀进程重进仍在）。
+                var userData = detail?.userData ?? EmbyUserData()
+                userData.played = target
+                if target { userData.playbackPositionTicks = nil }
+                detail?.userData = userData
+            }
+        }
+    }
+
     private func toggleFavorite() {
-        guard let client = appState.makeClient() else { return }
+        guard let client = embyClient else { return }
         let target = !(displayedItem.userData?.favorite ?? false)
         busyAction = target ? "正在收藏…" : "正在取消收藏…"
         Task {
@@ -678,7 +850,7 @@ struct DetailView: View {
     }
 
     private func deleteItem() {
-        guard let client = appState.makeClient() else { return }
+        guard let client = embyClient else { return }
         busyAction = "正在删除…"
         Task {
             let ok = await bridge.perform(.deleteItem,

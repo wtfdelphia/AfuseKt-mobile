@@ -47,6 +47,10 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         # Phase B：播放器截图存相册 + 后台播放（返回桌面继续播放）
         NSPhotoLibraryAddUsageDescription: "保存播放器截图到相册"
+        # batch1 G4：发送到 TV（NWListener 广播 + 本地网络权限）
+        NSLocalNetworkUsageDescription: "发送条目到同一局域网内的 Afusekt TV"
+        NSBonjourServices:
+          - _afusekt-send._tcp
         UIBackgroundModes:
           - audio
     settings:
@@ -70,6 +74,10 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         TVPreferredPeakBrightness: 0.8
+        # batch1 G4：接收手机发送（NWBrowser 发现 + 本地网络权限）
+        NSLocalNetworkUsageDescription: "接收来自 iPhone 的发送条目"
+        NSBonjourServices:
+          - _afusekt-send._tcp
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.attempt.afusekt.tvos

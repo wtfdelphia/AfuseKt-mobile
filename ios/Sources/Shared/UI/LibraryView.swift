@@ -59,6 +59,8 @@ struct LibraryView: View {
     @State private var yearFilter: Int?
     @State private var genreFilter: String?
     @State private var showFilterSheet = false
+    /// 观看状态过滤（G3 长按菜单「以播放记录展示」：全部 / 仅未看）。
+    @State private var unwatchedOnly = false
 
     @State private var items: [EmbyItem] = []
     /// 层级下钻路径末端（nil = 库根；Series/Season 点击后入栈）。
@@ -223,10 +225,12 @@ struct LibraryView: View {
         .listStyle(.plain)
     }
 
-    /// 单元：Series / Season 点击下钻（fetchChildren），其余进详情。
+    /// 单元：Series / Season 点击下钻（fetchChildren），其余进详情；
+    /// 长按菜单（G3）：标记已看 / 未看 + 未看过滤。
     @ViewBuilder
     private func cell(for item: EmbyItem) -> some View {
         let posterCell = PosterCell(item: item, client: client, posterWidth: 110)
+        let menu = watchedMenuItems(for: item)
         if item.type == "Series" || item.type == "Season" {
             Button {
                 parentItem = item
@@ -235,6 +239,7 @@ struct LibraryView: View {
                 posterCell
             }
             .buttonStyle(.plain)
+            .contextMenu { menu }
         } else {
             NavigationLink {
                 DetailView(item: item)
@@ -242,16 +247,55 @@ struct LibraryView: View {
                 posterCell
             }
             .buttonStyle(.plain)
+            .contextMenu { menu }
+        }
+    }
+
+    /// 长按菜单项（G3）：标记已看/未看 + 未看过滤。
+    @ViewBuilder
+    private func watchedMenuItems(for item: EmbyItem) -> some View {
+        let played = item.userData?.played ?? false
+        Button {
+            setPlayed(item, played: !played)
+        } label: {
+            Label(played ? "标记未看" : "标记已看",
+                  systemImage: played ? "arrow.uturn.backward" : "checkmark.circle")
+        }
+        Button {
+            unwatchedOnly.toggle()
+        } label: {
+            Label(unwatchedOnly ? "显示全部" : "仅看未观看",
+                  systemImage: "line.3.horizontal.decrease.circle")
+        }
+    }
+
+    /// 标记已看 / 未看（G3）：成功后本地更新对应条目（服务端持久化）。
+    private func setPlayed(_ item: EmbyItem, played: Bool) {
+        guard let client else { return }
+        Task {
+            do {
+                try await client.setPlayed(itemID: item.id, played: played)
+                guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+                var updated = items[index]
+                var userData = updated.userData ?? EmbyUserData()
+                userData.played = played
+                if played { userData.playbackPositionTicks = nil }
+                updated.userData = userData
+                items[index] = updated
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
     // MARK: 筛选（本地推断：Genres 拿不到时列表自然为空选项）
 
-    /// 本地筛选：年份 + 类型（Genres）；排序已由服务端完成。
+    /// 本地筛选：年份 + 类型（Genres）+ 观看状态（G3）；排序已由服务端完成。
     private var displayItems: [EmbyItem] {
         items.filter { item in
             if let year = yearFilter, item.productionYear != year { return false }
             if let genre = genreFilter, !(item.genres ?? []).contains(genre) { return false }
+            if unwatchedOnly, item.userData?.played == true { return false }
             return true
         }
     }

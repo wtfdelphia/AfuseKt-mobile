@@ -261,6 +261,8 @@ struct EmbyItem: Codable, Identifiable, Hashable {
     var studios: [String]?
     /// 出品国家（Emby/Jellyfin 字段差异大，缺失即隐藏）。
     var productionCountries: [String]?
+    /// 媒体流（G2「其他版本」：bitrate / container 解析来源；拿不到即隐藏信息）。
+    var mediaStreams: [EmbyMediaStream]?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id"
@@ -283,6 +285,7 @@ struct EmbyItem: Codable, Identifiable, Hashable {
         case chapters = "Chapters"
         case studios = "Studios"
         case productionCountries = "Countries"
+        case mediaStreams = "MediaStreams"
     }
 
     var runTimeMinutes: Int? {
@@ -322,6 +325,42 @@ struct EmbyItem: Codable, Identifiable, Hashable {
     /// 演员名（People 中 Type == "Actor"，最多取前若干展示由调用方截断）。
     var actorNames: [String] {
         (people ?? []).filter { $0.type == "Actor" }.map(\.name)
+    }
+
+    // MARK: G2 多服务版本（「按码率大小排序」）
+
+    /// 码率（bps）：取所有媒体流的最大 Bitrate。
+    var bitrate: Int? {
+        mediaStreams?.compactMap { $0.bitrate }.max()
+    }
+
+    /// 容器（mkv / mp4 等；取首个非空 Container）。
+    var container: String? {
+        mediaStreams?.compactMap(\.container).first { !$0.isEmpty }
+    }
+
+    /// 「码率 · 容器 · 年份」信息行（「其他版本」行内展示）。
+    var versionMetaLine: String {
+        var parts: [String] = []
+        if let bitrate { parts.append(String(format: "%.1f Mbps", Double(bitrate) / 1_000_000)) }
+        if let container, !container.isEmpty { parts.append(container.uppercased()) }
+        if let productionYear { parts.append(String(productionYear)) }
+        return parts.isEmpty ? metaLine : parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - 媒体流（G2）
+
+/// 媒体流（BaseItemDto.MediaStreams 元素；G2 取 Bitrate / Container 做跨服务版本排序）。
+struct EmbyMediaStream: Codable, Equatable, Hashable {
+    var codec: String?
+    var bitrate: Int?
+    var container: String?
+
+    enum CodingKeys: String, CodingKey {
+        case codec = "Codec"
+        case bitrate = "Bitrate"
+        case container = "Container"
     }
 }
 
@@ -367,10 +406,13 @@ struct EmbyProviderIds: Codable, Equatable {
 struct EmbyUserData: Codable, Equatable {
     var played: Bool?
     var favorite: Bool?
+    /// 播放进度（ticks；G3 PosterCell 在播进度条数据源）。
+    var playbackPositionTicks: Int?
 
     enum CodingKeys: String, CodingKey {
         case played = "Played"
         case favorite = "IsFavorite"
+        case playbackPositionTicks = "PlaybackPositionTicks"
     }
 }
 
@@ -471,6 +513,8 @@ struct WriteRecord: Codable, Identifiable {
         case librarySync
         case favoriteToggle
         case deleteItem
+        case playedToggle
+        case sendToTV
 
         var label: String {
             switch self {
@@ -483,6 +527,8 @@ struct WriteRecord: Codable, Identifiable {
             case .librarySync: return "资源库同步"
             case .favoriteToggle: return "收藏切换"
             case .deleteItem: return "删除条目"
+            case .playedToggle: return "观看状态"
+            case .sendToTV: return "发送到 TV"
             }
         }
 
@@ -497,6 +543,8 @@ struct WriteRecord: Codable, Identifiable {
             case .librarySync: return "arrow.triangle.2.circlepath"
             case .favoriteToggle: return "heart"
             case .deleteItem: return "trash"
+            case .playedToggle: return "checkmark.circle"
+            case .sendToTV: return "tv"
             }
         }
     }

@@ -23,6 +23,8 @@ final class SecretStore {
         static let contentSource = "afusekt.content.source"
         /// AppSettings 敏感键（account = 设置键名，如 afusekt.settings.tmdbApiKey）。
         static let settings = "afusekt.settings.secret"
+        /// 官方账号 token（G1；account = "token"）。
+        static let officialAccount = "afusekt.official.account"
     }
 
     private let accessGroup: String?
