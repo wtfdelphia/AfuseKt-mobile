@@ -7,9 +7,10 @@ name: iOS CI
 #                    archive 两个 target 并打包为未签名 .ipa 上传工件。
 #
 # 稳定性约定：
-#   - runs-on 优先 macos-26、回落 macos-15（两镜像都自带 Xcode 26.3，
-#     显式 xcode-select 固定；macos-15 单标签池晚间常整点抢不到 runner），
-#     避免 macos-latest 换镜像导致 SDK/编译行为漂移；
+#   - runs-on 三池 [macos-26, macos-15, xcode-27]：前两镜像自带 Xcode 26.3
+#     （显式 xcode-select 固定基线）；xcode-27 镜像只有 27.x，选择步骤
+#     条件回落默认。单标签池晚间常整点抢不到 runner（实测 macos-15 排队
+#     80min+ 不起跑），多池提高命中率；
 #   - XcodeGen / xcbeautify 用固定版本 release 二进制（不走 brew，不触发更新）；
 #   - 稀疏检出（仅 ios + .github），不拖仓库根目录 ~246MB 的 APK；
 #   - concurrency 仅 PR 取消进行中的 run（push 的结果不被下一次 push 顶掉）；
@@ -45,7 +46,7 @@ env:
 jobs:
   build-and-package:
     name: Build + Package（iOS/tvOS）
-    runs-on: [macos-26, macos-15]
+    runs-on: [macos-26, macos-15, xcode-27]
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
@@ -56,7 +57,13 @@ jobs:
 
       - name: Select Xcode ${{ env.XCODE_VERSION }}
         run: |
-          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          # macos-26/macos-15 镜像自带 26.3；xcode-27 镜像只有 27.x——
+          # 有则固定 26.3（基线），没有就用镜像默认（Xcode 27）。
+          if [ -d "/Applications/Xcode_${XCODE_VERSION}.app" ]; then
+            sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+          else
+            echo "Xcode ${XCODE_VERSION} not present on this image; using default"
+          fi
           xcodebuild -version
 
       - name: Install XcodeGen + xcbeautify（固定版本 + sha256 校验）
