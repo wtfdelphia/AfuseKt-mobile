@@ -53,6 +53,18 @@ final class EmbyLANWriteBridge: ObservableObject {
         serverConfig
     }
 
+    /// 清空共享单份配置（审核返工 #1：ServerManager 删空最后一台服务器时调用，防复活）。
+    func clearServerConfig() {
+        serverConfig = nil
+        defaults.removeObject(forKey: Keys.serverConfig)
+    }
+
+    /// 按「含 token 字段的快照」解码单份配置：
+    /// 兼容升级前 JSON（token 在 JSON 里）；新 JSON 无 token 字段时快照 token 为空串。
+    func loadServerConfigSnapshot() -> LegacyServerConfigSnapshot? {
+        Self.decode(LegacyServerConfigSnapshot.self, from: defaults, key: Keys.serverConfig)
+    }
+
     // MARK: 写入队列
 
     /// 执行一次写操作并记录结果。body 返回给 tvOS 展示的结果摘要。

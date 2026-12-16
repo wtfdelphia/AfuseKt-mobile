@@ -176,8 +176,9 @@ struct PlayerView: View {
         player.replaceCurrentItem(with: playerItem)
         player.play()
         appState.telemetry.screenView("player")
-        // 本地播放记录（App Group）：首页「继续观看」的数据源之一。
-        WatchHistoryStore.shared.record(item: item)
+        // 本地播放记录（App Group，绑定当前服务器）：首页「继续观看」的数据源之一。
+        WatchHistoryStore.shared.record(item: item,
+                                        serverID: appState.serverConfig?.id.uuidString)
         Task {
             if let client = appState.makeClient() {
                 _ = try? await client.reportPlaybackStart(itemID: item.id)

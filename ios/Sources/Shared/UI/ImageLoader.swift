@@ -1,14 +1,21 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 轻量图片加载（Phase A：无 Kingfisher，URLSession + NSCache）
+// MARK: - 轻量图片加载（无 Kingfisher，URLSession + NSCache）
 
 /// ImageLoader：URLSession 异步拉图 + NSCache 内存缓存。
+/// - 缓存上限 totalCostLimit ≈ 64MB，cost 按图片原始字节数计；
+/// - 缓存 key 去掉 URL 里的 api_key 参数（换 token 缓存不失效）；
+/// - 同一 key 的并发请求合并（in-flight completions 字典，只发一次网络请求）。
+///
 /// 平台差异集中说明：UIImage 在 iOS / tvOS 的 UIKit 中都存在，
 /// 故本文件（及 CachedPosterImage）无需 #if 分支即可双端编译。
 final class ImageLoader: ObservableObject {
-    /// 共享缓存（进程级；所有实例复用）。
-    private static let cache = NSCache<NSString, UIImage>()
+    private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
 
     private static let session: URLSession = {
         let config = URLSessionConfiguration.default
@@ -17,28 +24,57 @@ final class ImageLoader: ObservableObject {
         return URLSession(configuration: config)
     }()
 
-    @Published var image: UIImage?
-    private var loadedURL: URL?
+    /// 同一 key 的等待中回调（并发请求合并）。
+    private static let lock = NSLock()
+    private static var inFlightCompletions = [String: [(UIImage?) -> Void]]()
 
-    /// 加载 URL（nil / 相同 URL 重复调用时直接返回，避免重复请求）。
+    @Published var image: UIImage?
+    private var loadedKey: String?
+
+    /// 加载 URL（nil / 相同 key 重复调用时直接返回，避免重复请求）。
     func load(_ url: URL?) {
         guard let url else { return }
-        if url == loadedURL { return }
-        let key = url.absoluteString as NSString
-        if let cached = Self.cache.object(forKey: key) {
-            loadedURL = url
+        let key = Self.cacheKey(for: url)
+        if key == loadedKey { return }
+        if let cached = Self.cache.object(forKey: key as NSString) {
+            loadedKey = key
             image = cached
             return
         }
-        loadedURL = url
-        Self.session.dataTask(with: url) { [weak self] data, _, _ in
-            guard let data, let image = UIImage(data: data) else { return }
-            Self.cache.setObject(image, forKey: key, cost: 1)
+        loadedKey = key
+
+        Self.lock.lock()
+        let shouldStart = Self.inFlightCompletions[key] == nil
+        Self.inFlightCompletions[key, default: []].append { [weak self] image in
             DispatchQueue.main.async {
-                guard let self, self.loadedURL == url else { return }
+                guard let self, self.loadedKey == key, let image else { return }
                 self.image = image
             }
+        }
+        Self.lock.unlock()
+        guard shouldStart else { return }
+
+        Self.session.dataTask(with: url) { data, _, _ in
+            let image = data.flatMap(UIImage.init(data:))
+            if let image, let data {
+                Self.cache.setObject(image, forKey: key as NSString, cost: data.count)
+            }
+            Self.lock.lock()
+            let completions = Self.inFlightCompletions.removeValue(forKey: key) ?? []
+            Self.lock.unlock()
+            for completion in completions {
+                completion(image)
+            }
         }.resume()
+    }
+
+    /// 缓存 key：去掉 api_key 查询参数（token 更换后缓存仍可命中）。
+    private static func cacheKey(for url: URL) -> String {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url.absoluteString
+        }
+        components.queryItems = components.queryItems?.filter { $0.name != "api_key" }
+        return (components.url ?? url).absoluteString
     }
 }
 

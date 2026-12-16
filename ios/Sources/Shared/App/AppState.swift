@@ -48,8 +48,8 @@ final class AppState: ObservableObject {
     }
 
     func configure(_ config: EmbyServerConfig) {
-        serverConfig = config
-        bridge.saveServerConfig(config)
+        // 写路径统一（审核返工 #5）：token 入 Keychain、bridge 写回都发生在
+        // ServerManager 内部（persist）；serverConfig 经 $currentServer 订阅更新。
         serverManager.add(config)
         telemetry.screenView("library")
         telemetry.logEvent("server_configured", parameters: ["host": config.host])

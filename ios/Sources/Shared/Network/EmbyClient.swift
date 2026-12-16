@@ -46,7 +46,15 @@ final class EmbyClient {
     private let deviceID: String
 
     init(config: EmbyServerConfig, session: URLSession = .shared) {
-        self.config = config
+        // AccessToken 存共享 Keychain（EmbyTokenStore，审核返工 #3）：
+        // 服务器 JSON 不再持久化 token，为空时在此回填——
+        // AppState.makeClient / TVHomeView / 设置页等所有构造路径统一受益。
+        var resolved = config
+        if resolved.accessToken.isEmpty,
+           let token = EmbyTokenStore.shared.token(for: resolved.id) {
+            resolved.accessToken = token
+        }
+        self.config = resolved
         self.session = session
         if let cached = UserDefaults.standard.string(forKey: Self.deviceIDKey) {
             self.deviceID = cached
@@ -197,29 +205,35 @@ final class EmbyClient {
     }
 
     /// 最近播放（Resume）—— 首页「继续观看」服务端数据源。
-    /// 匿名访问（无 userID）或老版本 Emby 无该端点时，退化为按 DatePlayed 排序。
+    /// 仅 404（老版本 Emby 无该端点）或匿名访问（无 userID）时走退化路径；
+    /// 401 / 网络错误照常 throw（审核返工）。
     func fetchResumeItems(limit: Int = 30) async throws -> [EmbyItem] {
-        if !config.userID.isEmpty {
-            do {
-                let page: EmbyBaseItemPage<EmbyItem> = try await getJSON(
-                    "emby/Users/\(config.userID)/Items/Resume",
-                    query: [
-                        URLQueryItem(name: "Limit", value: "\(limit)"),
-                        URLQueryItem(name: "Fields",
-                                     value: "Overview,ProductionYear,RunTimeTicks,CommunityRating,Genres"),
-                    ],
-                    as: EmbyBaseItemPage<EmbyItem>.self)
-                return page.items
-            } catch {
-                // 落到下方退化路径。
-            }
+        guard !config.userID.isEmpty else {
+            return try await fetchResumeFallback(limit: limit)
         }
-        return try await fetchItems(types: ["Movie", "Episode"],
-                                    parentID: nil,
-                                    recursive: true,
-                                    limit: limit,
-                                    sortBy: "DatePlayed",
-                                    descending: true)
+        do {
+            let page: EmbyBaseItemPage<EmbyItem> = try await getJSON(
+                "emby/Users/\(config.userID)/Items/Resume",
+                query: [
+                    URLQueryItem(name: "Limit", value: "\(limit)"),
+                    URLQueryItem(name: "Fields",
+                                 value: "Overview,ProductionYear,RunTimeTicks,CommunityRating,Genres"),
+                ],
+                as: EmbyBaseItemPage<EmbyItem>.self)
+            return page.items
+        } catch let EmbyError.http(let status, _) where status == 404 {
+            return try await fetchResumeFallback(limit: limit)
+        }
+    }
+
+    /// Resume 退化路径：按 DatePlayed 降序取电影/单集。
+    private func fetchResumeFallback(limit: Int) async throws -> [EmbyItem] {
+        try await fetchItems(types: ["Movie", "Episode"],
+                             parentID: nil,
+                             recursive: true,
+                             limit: limit,
+                             sortBy: "DatePlayed",
+                             descending: true)
     }
 
     func fetchItem(id: String) async throws -> EmbyItem {

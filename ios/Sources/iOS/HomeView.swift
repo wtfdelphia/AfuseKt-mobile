@@ -25,6 +25,7 @@ struct HomeView: View {
                 .refreshable { await reload() }
                 .task {
                     if carouselItems.isEmpty && !isLoading {
+                        adoptLegacyWatchRecords()
                         await reload()
                     }
                 }
@@ -106,11 +107,12 @@ struct HomeView: View {
 
     /// 合并规则：本地记录带最近观看时间在前；服务端 Resume 补位；
     /// 相同 ID 去重；总数 ≤30（对齐 strings.xml「合并所有服务的记录…」）。
+    /// 本地记录按当前服务器过滤（serverID 字段，审核返工）。
     private var continueItems: [EmbyItem] {
         var seen = Set<String>()
         var result: [EmbyItem] = []
 
-        for record in watchHistory.records.sorted(by: { $0.lastWatched > $1.lastWatched }) {
+        for record in watchHistory.records(forServerID: currentServerIDString) {
             guard result.count < 30, !seen.contains(record.itemID) else { continue }
             seen.insert(record.itemID)
             result.append(EmbyItem(id: record.itemID,
@@ -124,6 +126,17 @@ struct HomeView: View {
             result.append(item)
         }
         return result
+    }
+
+    /// 当前服务器 ID 字符串（播放记录 / 归属过滤用）。
+    private var currentServerIDString: String? {
+        appState.serverConfig?.id.uuidString
+    }
+
+    /// 旧播放记录（无 serverID）一次性归入当前服务器（见 WatchHistoryStore 注释）。
+    private func adoptLegacyWatchRecords() {
+        guard let serverID = currentServerIDString else { return }
+        watchHistory.adoptLegacyRecords(serverID: serverID)
     }
 
     // MARK: 加载

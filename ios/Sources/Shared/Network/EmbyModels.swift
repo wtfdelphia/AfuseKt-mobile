@@ -10,7 +10,9 @@ struct EmbyServerConfig: Codable, Identifiable, Equatable {
     var port: Int
     var useHTTPS: Bool
     var username: String
-    var accessToken: String
+    /// AccessToken：存共享 Keychain（EmbyTokenStore），不再进 UserDefaults JSON；
+    /// EmbyClient.init 在为空时从 Keychain 回填。
+    var accessToken: String = ""
     var userID: String
     var userName: String
 
@@ -34,6 +36,12 @@ struct EmbyServerConfig: Codable, Identifiable, Equatable {
         self.userName = userName
     }
 
+    /// 自定义 CodingKeys：排除 accessToken（Keychain 化，审核返工 #3）。
+    /// 旧 JSON 里的 accessToken 字段解码时被忽略，由 ServerManager 一次性迁移入 Keychain。
+    private enum CodingKeys: String, CodingKey {
+        case id, name, host, port, useHTTPS, username, userID, userName
+    }
+
     var baseURL: URL {
         var components = URLComponents()
         components.scheme = useHTTPS ? "https" : "http"
@@ -44,6 +52,33 @@ struct EmbyServerConfig: Codable, Identifiable, Equatable {
 
     /// 是否具备可访问凭据（token 或 userID 任一）。
     var hasCredentials: Bool { !accessToken.isEmpty || !userID.isEmpty }
+}
+
+/// 旧版单份配置快照（含 accessToken）：
+/// - 兼容解码升级前的 App Group JSON（当时 token 还在 JSON 里）；
+/// - TVQuickConnectScreen 直写 bridge 的读取路径（新 JSON 无 token 字段，默认空串）。
+struct LegacyServerConfigSnapshot: Decodable {
+    var id: UUID
+    var name: String
+    var host: String
+    var port: Int
+    var useHTTPS: Bool
+    var username: String
+    var accessToken: String = ""
+    var userID: String
+    var userName: String
+
+    var config: EmbyServerConfig {
+        EmbyServerConfig(id: id,
+                         name: name,
+                         host: host,
+                         port: port,
+                         useHTTPS: useHTTPS,
+                         username: username,
+                         accessToken: accessToken,
+                         userID: userID,
+                         userName: userName)
+    }
 }
 
 // MARK: - Emby 条目
