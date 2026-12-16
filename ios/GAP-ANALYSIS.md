@@ -150,3 +150,41 @@
   文件缓存（图片/记录），与 WriteBridge/LibrarySync 现有约定一致。
 - 图片：`URLCache`/自管 `NSCache` + 异步加载（无 Kingfisher 等依赖）。
 - 提交后推 `cloud/dev` 触发 CI；产物 .ipa 不变。
+## 5. Phase A/B 完成后的剩余差距（2026-12-16 22:30 更新）
+
+### 已完成
+- **Phase A**：导航壳（iOS TabView 五 tab）、多服务器管理（Keychain token、
+  去重、迁移/收编）、首页（轮播 + 继续观看 + 最近添加）、资源库（分面/网格列表/
+  排序筛选/层级下钻）、搜索（防抖/分组/历史）、外观基座（主题色/玻璃容器）。
+- **Phase B**：播放器（倍速/手势/音轨字幕真切换/定时关闭/选集连播/续播/
+  从头询问/PiP/截图/字幕记忆）、详情页（演职员/评分/标识/章节/相似/收藏/删除/
+  选集 UI）、设置九节对齐、弹幕覆盖层（本地导入 + 设置联动）、下载队列、
+  会员权益页 + 卡密兑换。
+
+### 剩余差距（按原版功能地图）
+| # | 域 | 缺口 | 量级 |
+|---|---|---|---|
+| R1 | 服务/线路 | **多线路管理**（线路模型：名称/URL/备用/局域网优先；向服务请求线路；手动增删；线路导出/导入 JSON「快捷配置其他 APP」）；**云存储接入**（Alist 开放 API、WebDAV 通用、115/123/天翼/光鸭开放 API、SMB/ed2k/Nullbr 评估）；Strm 地址直接播放；本地库（文件扫描/NFO 刮削/重命名同步/后台刷新） | 大（原版特色主体） |
+| R2 | 服务类型 | Jellyfin 识别（Emby 兼容 + 版本探测）、Plex（独立 REST：媒体库/播放/删除）、原生飞牛 API | 中 |
+| R3 | 在线字幕 | assrt.net（免 key，20 次/天语义）、OpenSubtitles（key）、射手网（key）：搜索/下载/按集关联/字幕文件存储；弹幕在线 API 源（导入已有） | 中 |
+| R4 | TMDB | API key 配置；首页轮播数据源（Trending/本周热门，次日生效语义）；搜索增强（剧名/年份/ID 匹配）；详情「一键获取详情」（TMDB 匹配写回 Emby） | 中 |
+| R5 | Trakt | PIN/OAuth 登录、追剧日历、观看历史/进度同步、评分同步（与聚合历史互斥语义） | 中 |
+| R6 | 官方账号 UI | 登录/注册/二步验证码/修改邮箱密码/设备管理（RemoteOfficialAccountService 协议已存在，缺 UI）；会员状态验证/恢复购买（Google Play → StoreKit 接入点） | 中 |
+| R7 | 云同步 | APP 配置云同步（上传/拉取/删除，设备复用，「⚠️ 更改邮箱全部失效」语义）；资源库云端同步（Pro 权益） | 中 |
+| R8 | 外观/交互 | 开屏动画、应用图标（alternate icons）、主题视频/主题曲、共享元素动画（matchedGeometryEffect）、二次确认开关、图标主题 | 小-中 |
+| R9 | TV 增强 | 二维码发送到 TV（局域网/App Group）、扫码上传字体、TV 首页栏目配置 | 小-中 |
+| R10 | 播放器余项 | 第三方播放器（VLC/Infuse 打开）、播放地址模式（原始/转码）、弹幕屏蔽词已有 | 小 |
+| R11 | 设置余项 | APP 导航配置、启动设置（指定媒体服务首页）、异常日志/导出日志、全局 HTTPS 证书忽略域名（设置已有，EmbyClient 接入） | 小 |
+
+### 平台性差异说明（不追求复刻）
+- MPV/EXO 双内核、Anime4K、HDR FEL 合成、mpv.conf、蓝光 ISO/PGS：
+  AVPlayer 平台限制，iOS 以「第三方播放器打开」+ 设置项语义对齐，内核能力注释说明。
+- Google Play 计费 → iOS 对应 StoreKit（当前 LocalUnlockPurchaseService 语义保留，
+  PurchaseService 协议已留换回点）。
+
+### Phase C / D 划分
+- **Phase C（内容源与服务）**：R1 线路系统 + Alist/WebDAV + Strm + Jellyfin 识别
+  （must）；R3 在线字幕（assrt 优先）；R4 TMDB；R5 Trakt；R2 Plex/飞牛（stretch）；
+  R1 的 115/123/天翼/光鸭 与本地库 NFO（stretch）。
+- **Phase D（账号/同步/打磨/TV）**：R6 账号 UI；R7 云同步；R8 外观打磨；
+  R9 TV 增强；R10/R11 播放器与设置余项。
