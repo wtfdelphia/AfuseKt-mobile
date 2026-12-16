@@ -22,6 +22,69 @@ enum AssOverrideMode: String, CaseIterable, Identifiable {
 
 // MARK: - 用户偏好设置（Core/Settings 层）
 
+// MARK: - 播放器选择与地址模式（batch2 G5）
+
+/// 当前播放器（strings.xml: select_play「当前播放器」/ select_play_tip「选择适合你的播放器」）。
+/// embedded = 内建 AVPlayer；其余为「使用第三方播放器」
+/// （strings.xml: go_other_player / setting_third_party_player_tip「默认使用第三方播放器，无播放记录」）。
+enum PlayerChoice: String, CaseIterable, Identifiable {
+    case embedded
+    case vlc
+    case infuse
+    case system
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .embedded: return "内建（AVPlayer）"
+        case .vlc: return "VLC"
+        case .infuse: return "Infuse"
+        case .system: return "系统播放器"
+        }
+    }
+}
+
+/// 播放地址模式（strings.xml: guangya_original_quality「原画」）。
+/// original = 原文件直出（Videos/{id}/stream?static=true，服务器不转码）；
+/// transcode = HLS 转码流（Videos/{id}/master.m3u8）。
+enum StreamAddressMode: String, CaseIterable, Identifiable {
+    case original
+    case transcode
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .original: return "原画（直出）"
+        case .transcode: return "转码（HLS）"
+        }
+    }
+}
+
+// MARK: - 首页形态（batch2 G8）
+
+/// 首页形态（PLAN G8；strings.xml: home_banner「首页轮播」/
+/// home_banner_tip「打开后首页将呈现新的样式，推荐轮播」）。
+/// - carousel：推荐轮播（现状：轮播 + 继续观看 + 最近添加）；
+/// - mediaLibrary：媒体库首页（按类型分面的横排）；
+/// - localLibrary：本地库首页（播放记录展示——G7 本地库未做，退化实现见 HomeView）。
+enum HomeMode: String, CaseIterable, Identifiable {
+    case carousel
+    case mediaLibrary
+    case localLibrary
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .carousel: return "推荐轮播"
+        case .mediaLibrary: return "媒体库首页"
+        case .localLibrary: return "本地库首页（播放记录）"
+        }
+    }
+}
+
 /// 用户偏好设置（Phase B 起改为 App Group 持久化：iOS/tvOS 两端共享）。
 /// 服务器连接信息在 EmbyServerConfig / ServerManager / EmbyLANWriteBridge；这里只放 UI 行为偏好。
 /// 兼容：旧版本写在 UserDefaults.standard 的三项（skipIntro 等）在 App Group 缺键时回读一次。
@@ -73,6 +136,19 @@ final class AppSettings: ObservableObject {
         static let traktClientSecret = "afusekt.settings.traktClientSecret"
         // B+C 返工 #10：refresh token 属敏感项，入 Keychain
         static let traktRefreshToken = "afusekt.settings.traktRefreshToken"
+        // batch2 G5 —— 播放器选择 / 地址模式
+        static let preferredPlayer = "afusekt.settings.preferredPlayer"
+        static let streamAddressMode = "afusekt.settings.streamAddressMode"
+        // batch2 G8 —— 首页形态 / 轮播细配
+        static let homeMode = "afusekt.settings.homeMode"
+        static let carouselShowOverview = "afusekt.settings.carouselShowOverview"
+        static let carouselHideFirstRowTitle = "afusekt.settings.carouselHideFirstRowTitle"
+        static let carouselLowerQuality = "afusekt.settings.carouselLowerQuality"
+        // batch2 G9 —— 导航 / 启动配置
+        static let hiddenTabs = "afusekt.settings.hiddenTabs"
+        static let launchTab = "afusekt.settings.launchTab"
+        // batch2 G6 —— 云同步
+        static let lastCloudSync = "afusekt.settings.lastCloudSync"
     }
 
     /// 片头片尾跳过（PRO 功能之一，默认开）。
@@ -115,6 +191,58 @@ final class AppSettings: ObservableObject {
     /// 播放器截图开关。
     @Published var screenshotEnabled: Bool {
         didSet { defaults.set(screenshotEnabled, forKey: Keys.screenshotEnabled) }
+    }
+
+    /// 当前播放器（G5；tvOS 恒走内建——PlayerView.isExternalPlayer 在 tvOS 恒 false）。
+    @Published var preferredPlayer: PlayerChoice {
+        didSet { defaults.set(preferredPlayer.rawValue, forKey: Keys.preferredPlayer) }
+    }
+
+    /// 播放地址模式（G5；双端生效——tvOS 无外部播放器，仅地址模式生效）。
+    @Published var streamAddressMode: StreamAddressMode {
+        didSet { defaults.set(streamAddressMode.rawValue, forKey: Keys.streamAddressMode) }
+    }
+
+    /// 首页形态（G8；仅 iOS HomeView 消费——tvOS 首页是 TVHomeView）。
+    @Published var homeMode: HomeMode {
+        didSet { defaults.set(homeMode.rawValue, forKey: Keys.homeMode) }
+    }
+
+    /// 轮播展示介绍（strings.xml: banner_show_overview_tip「关闭后，轮播将不展示影视简介」）。
+    @Published var carouselShowOverview: Bool {
+        didSet { defaults.set(carouselShowOverview, forKey: Keys.carouselShowOverview) }
+    }
+
+    /// 隐藏首栏目标题（strings.xml: history_titl_tip「打开轮播后关闭首个栏目标题达到更简洁」）。
+    @Published var carouselHideFirstRowTitle: Bool {
+        didSet { defaults.set(carouselHideFirstRowTitle, forKey: Keys.carouselHideFirstRowTitle) }
+    }
+
+    /// 降低轮播画质（strings.xml: banner_lower_quality_tip「为提升性能降低首页轮播图清晰度」）。
+    @Published var carouselLowerQuality: Bool {
+        didSet { defaults.set(carouselLowerQuality, forKey: Keys.carouselLowerQuality) }
+    }
+
+    /// 隐藏的底栏 tab key 列表（G9；strings.xml: app_home_config「APP导航配置」/
+    /// app_home_config_tip「配置APP的底部导航栏目」。首页与设置恒显——RootTabView 保证）。
+    @Published var hiddenTabs: [String] {
+        didSet { defaults.set(hiddenTabs.joined(separator: ","), forKey: Keys.hiddenTabs) }
+    }
+
+    /// 启动首页 tab key（G9；首屏落点跟随。杀进程重进生效——TabView 初始 selection）。
+    @Published var launchTab: String {
+        didSet { defaults.set(launchTab, forKey: Keys.launchTab) }
+    }
+
+    /// 上次云同步时间（G6；设置页「云同步」分节展示，nil = 从未同步）。
+    @Published var lastCloudSync: Date? {
+        didSet {
+            if let lastCloudSync {
+                defaults.set(lastCloudSync, forKey: Keys.lastCloudSync)
+            } else {
+                defaults.removeObject(forKey: Keys.lastCloudSync)
+            }
+        }
     }
 
     // MARK: 字幕（Phase B）
@@ -288,6 +416,36 @@ final class AppSettings: ObservableObject {
         self.promptPlayFromStart = Self.bool(Keys.promptPlayFromStart, in: suite, fallback: true)
         self.backgroundPlayback = Self.bool(Keys.backgroundPlayback, in: suite, fallback: true)
         self.screenshotEnabled = Self.bool(Keys.screenshotEnabled, in: suite, fallback: true)
+        // G5：默认内建播放器 + 转码（HLS）地址——与升级前行为一致。
+        if let raw = Self.string(Keys.preferredPlayer, in: suite),
+           let choice = PlayerChoice(rawValue: raw) {
+            self.preferredPlayer = choice
+        } else {
+            self.preferredPlayer = .embedded
+        }
+        if let raw = Self.string(Keys.streamAddressMode, in: suite),
+           let mode = StreamAddressMode(rawValue: raw) {
+            self.streamAddressMode = mode
+        } else {
+            self.streamAddressMode = .transcode
+        }
+        // G8：默认推荐轮播（现状形态）。
+        if let raw = Self.string(Keys.homeMode, in: suite),
+           let mode = HomeMode(rawValue: raw) {
+            self.homeMode = mode
+        } else {
+            self.homeMode = .carousel
+        }
+        self.carouselShowOverview = Self.bool(Keys.carouselShowOverview, in: suite, fallback: true)
+        self.carouselHideFirstRowTitle = Self.bool(Keys.carouselHideFirstRowTitle, in: suite, fallback: false)
+        self.carouselLowerQuality = Self.bool(Keys.carouselLowerQuality, in: suite, fallback: false)
+        // G9：导航配置（hiddenTabs 存 CSV；launchTab 默认首页）。
+        self.hiddenTabs = (Self.string(Keys.hiddenTabs, in: suite) ?? "")
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        self.launchTab = Self.string(Keys.launchTab, in: suite) ?? "home"
+        self.lastCloudSync = suite.object(forKey: Keys.lastCloudSync) as? Date
 
         self.subtitleSize = Self.double(Keys.subtitleSize, in: suite, fallback: 1.0)
         self.subtitleDelay = Self.double(Keys.subtitleDelay, in: suite, fallback: 0)
@@ -368,6 +526,113 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    // MARK: 云同步快照（batch2 G6）
+
+    /// 导出配置快照：全部非敏感 published 键按字符串表导出。
+    /// 敏感项（assrt/OpenSubtitles/射手/TMDB key、Trakt token/secret）
+    /// 只存本地 Keychain，不进云端（PLAN G6 语义）。
+    func exportSettingsSnapshot() -> Data {
+        var values: [String: String] = [:]
+        values[Keys.skipIntro] = String(skipIntroEnabled)
+        values[Keys.autoDiscovery] = String(preferLANDiscovery)
+        values[Keys.preferHTTPS] = String(preferHTTPS)
+        values[Keys.defaultPlaybackRate] = String(defaultPlaybackRate)
+        values[Keys.autoNextEpisode] = String(autoNextEpisode)
+        values[Keys.promptPlayFromStart] = String(promptPlayFromStart)
+        values[Keys.backgroundPlayback] = String(backgroundPlayback)
+        values[Keys.screenshotEnabled] = String(screenshotEnabled)
+        values[Keys.preferredPlayer] = preferredPlayer.rawValue
+        values[Keys.streamAddressMode] = streamAddressMode.rawValue
+        values[Keys.homeMode] = homeMode.rawValue
+        values[Keys.carouselShowOverview] = String(carouselShowOverview)
+        values[Keys.carouselHideFirstRowTitle] = String(carouselHideFirstRowTitle)
+        values[Keys.carouselLowerQuality] = String(carouselLowerQuality)
+        values[Keys.hiddenTabs] = hiddenTabs.joined(separator: ",")
+        values[Keys.launchTab] = launchTab
+        values[Keys.subtitleSize] = String(subtitleSize)
+        values[Keys.subtitleDelay] = String(subtitleDelay)
+        values[Keys.subtitleMemoryEnabled] = String(subtitleMemoryEnabled)
+        values[Keys.assOverrideMode] = assOverrideMode.rawValue
+        values[Keys.danmakuEnabled] = String(danmakuEnabled)
+        values[Keys.danmakuSpeed] = String(danmakuSpeed)
+        values[Keys.danmakuSize] = String(danmakuSize)
+        values[Keys.danmakuOpacity] = String(danmakuOpacity)
+        values[Keys.danmakuShowTop] = String(danmakuShowTop)
+        values[Keys.danmakuBlockWords] = danmakuBlockWords
+        values[Keys.glassUIEnabled] = String(glassUIEnabled)
+        values[Keys.libraryGridLayout] = String(libraryGridLayout)
+        values[Keys.ratingBadgeEnabled] = String(ratingBadgeEnabled)
+        values[Keys.preferArtwork] = String(preferArtwork)
+        values[Keys.ignoredCertificateHosts] = ignoredCertificateHosts
+        values[Keys.onlineSubtitleEnabled] = String(onlineSubtitleEnabled)
+        values[Keys.useTmdbHome] = String(useTmdbHome)
+        values[Keys.homeCarouselSource] = homeCarouselSource.rawValue
+        values[Keys.traktCalendarEnabled] = String(traktCalendarEnabled)
+        values[Keys.traktClientID] = traktClientID
+        return (try? JSONEncoder().encode(AppSettingsSnapshot(values: values))) ?? Data()
+    }
+
+    /// 导入配置快照（合并语义：快照缺键保留本机值；枚举解码失败回退）。
+    func importSettingsSnapshot(_ data: Data) throws {
+        guard let snapshot = try? JSONDecoder().decode(AppSettingsSnapshot.self, from: data) else {
+            throw EmbyError.decoding("云端配置快照无效")
+        }
+        let values = snapshot.values
+        func flag(_ key: String) -> Bool? { values[key].flatMap { Bool($0) } }
+        func number(_ key: String) -> Double? { values[key].flatMap { Double($0) } }
+
+        if let v = flag(Keys.skipIntro) { skipIntroEnabled = v }
+        if let v = flag(Keys.autoDiscovery) { preferLANDiscovery = v }
+        if let v = flag(Keys.preferHTTPS) { preferHTTPS = v }
+        if let v = number(Keys.defaultPlaybackRate) { defaultPlaybackRate = v }
+        if let v = flag(Keys.autoNextEpisode) { autoNextEpisode = v }
+        if let v = flag(Keys.promptPlayFromStart) { promptPlayFromStart = v }
+        if let v = flag(Keys.backgroundPlayback) { backgroundPlayback = v }
+        if let v = flag(Keys.screenshotEnabled) { screenshotEnabled = v }
+        if let v = values[Keys.preferredPlayer].flatMap(PlayerChoice.init(rawValue:)) {
+            preferredPlayer = v
+        }
+        if let v = values[Keys.streamAddressMode].flatMap(StreamAddressMode.init(rawValue:)) {
+            streamAddressMode = v
+        }
+        if let v = values[Keys.homeMode].flatMap(HomeMode.init(rawValue:)) {
+            homeMode = v
+        }
+        if let v = flag(Keys.carouselShowOverview) { carouselShowOverview = v }
+        if let v = flag(Keys.carouselHideFirstRowTitle) { carouselHideFirstRowTitle = v }
+        if let v = flag(Keys.carouselLowerQuality) { carouselLowerQuality = v }
+        if let raw = values[Keys.hiddenTabs] {
+            hiddenTabs = raw.split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+        }
+        if let v = values[Keys.launchTab], !v.isEmpty { launchTab = v }
+        if let v = number(Keys.subtitleSize) { subtitleSize = v }
+        if let v = number(Keys.subtitleDelay) { subtitleDelay = v }
+        if let v = flag(Keys.subtitleMemoryEnabled) { subtitleMemoryEnabled = v }
+        if let v = values[Keys.assOverrideMode].flatMap(AssOverrideMode.init(rawValue:)) {
+            assOverrideMode = v
+        }
+        if let v = flag(Keys.danmakuEnabled) { danmakuEnabled = v }
+        if let v = number(Keys.danmakuSpeed) { danmakuSpeed = v }
+        if let v = number(Keys.danmakuSize) { danmakuSize = v }
+        if let v = number(Keys.danmakuOpacity) { danmakuOpacity = v }
+        if let v = flag(Keys.danmakuShowTop) { danmakuShowTop = v }
+        if let v = values[Keys.danmakuBlockWords] { danmakuBlockWords = v }
+        if let v = flag(Keys.glassUIEnabled) { glassUIEnabled = v }
+        if let v = flag(Keys.libraryGridLayout) { libraryGridLayout = v }
+        if let v = flag(Keys.ratingBadgeEnabled) { ratingBadgeEnabled = v }
+        if let v = flag(Keys.preferArtwork) { preferArtwork = v }
+        if let v = values[Keys.ignoredCertificateHosts] { ignoredCertificateHosts = v }
+        if let v = flag(Keys.onlineSubtitleEnabled) { onlineSubtitleEnabled = v }
+        if let v = flag(Keys.useTmdbHome) { useTmdbHome = v }
+        if let v = values[Keys.homeCarouselSource].flatMap(HomeCarouselSource.init(rawValue:)) {
+            homeCarouselSource = v
+        }
+        if let v = flag(Keys.traktCalendarEnabled) { traktCalendarEnabled = v }
+        if let v = values[Keys.traktClientID] { traktClientID = v }
+    }
+
     // MARK: 读取兼容（App Group 缺键时回读旧版 .standard）
 
     private static func bool(_ key: String, in suite: UserDefaults, fallback: Bool) -> Bool {
@@ -384,6 +649,13 @@ final class AppSettings: ObservableObject {
     private static func string(_ key: String, in suite: UserDefaults) -> String? {
         suite.string(forKey: key) ?? UserDefaults.standard.string(forKey: key)
     }
+}
+
+// MARK: - 云配置快照模型（batch2 G6）
+
+/// 云配置快照（PLAN G6）：非敏感设置键值表；解码失败由 UI 报错不崩。
+struct AppSettingsSnapshot: Codable {
+    var values: [String: String]
 }
 
 // MARK: - 首页轮播数据源（Phase C C4）

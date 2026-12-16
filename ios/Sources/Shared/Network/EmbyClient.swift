@@ -391,6 +391,34 @@ final class EmbyClient {
         return components?.url
     }
 
+    /// 转码地址（batch2 G5）：/emby/Videos/{id}/master.m3u8——videoBitrate 可选，
+    /// 按模式/带宽选参数；不传时服务器自行选档。
+    func transcodeURL(itemID: String, videoBitrate: Int? = nil) -> URL? {
+        var components = URLComponents(
+            url: config.effectiveBaseURL.appendingPathComponent("emby/Videos/\(itemID)/master.m3u8"),
+            resolvingAgainstBaseURL: false)
+        var items = [
+            URLQueryItem(name: "api_key", value: config.accessToken),
+            URLQueryItem(name: "mediaSourceId", value: itemID),
+        ]
+        if let videoBitrate {
+            items.append(URLQueryItem(name: "videoBitrate", value: String(videoBitrate)))
+        }
+        components?.queryItems = items
+        return components?.url
+    }
+
+    /// 按地址模式取播放地址（batch2 G5）：original = 原文件直出（downloadURL）；
+    /// transcode = HLS 转码流。
+    func streamURL(itemID: String, mode: StreamAddressMode) -> URL? {
+        switch mode {
+        case .original:
+            return downloadURL(itemID: itemID)
+        case .transcode:
+            return transcodeURL(itemID: itemID)
+        }
+    }
+
     // MARK: 证书忽略（返工 #17）
 
     /// 忽略证书域名列表（逗号分隔，支持 *.domain 通配）。

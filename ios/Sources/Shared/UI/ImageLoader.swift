@@ -225,11 +225,16 @@ struct HorizontalPosterRow<Destination: View>: View {
     let title: String
     let items: [EmbyItem]
     let client: EmbyClient?
+    /// G8：是否展示栏目标题（carouselHideFirstRowTitle 开启时首行隐藏，
+    /// strings.xml: history_titl_tip）。默认展示，既有调用方零改动。
+    var showsTitle: Bool = true
     @ViewBuilder let destination: (EmbyItem) -> Destination
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: title)
+            if showsTitle {
+                SectionHeader(title: title)
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 12) {
                     ForEach(items) { item in

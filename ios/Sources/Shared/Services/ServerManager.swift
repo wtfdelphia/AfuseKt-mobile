@@ -283,6 +283,34 @@ final class ServerManager: ObservableObject {
         }
     }
 
+    // MARK: 云同步快照（batch2 G6）
+
+    /// 导出服务器列表快照（含线路；token 沿用 JSON 约定不入快照，
+    /// 拉取端经 Keychain 回填——fillingToken）。
+    func exportSnapshot() throws -> Data {
+        try JSONEncoder().encode(servers)
+    }
+
+    /// 导入（云端拉取）快照：整体替换本地列表。
+    /// 返回 (已同步数, 本机移除数)——对应 strings.xml:
+    /// library_sync_pull_result「已同步 %1$d 个资源库，从本机移除 %2$d 个」
+    /// （本定制版「资源库」映射为媒体服务条目；解码失败返回 nil，
+    /// UI 走 library_sync_invalid_data 语义「云端数据无效，已保留本地」）。
+    @discardableResult
+    func importSnapshot(_ data: Data) -> (synced: Int, removed: Int)? {
+        guard let imported = try? JSONDecoder().decode([EmbyServerConfig].self, from: data) else {
+            return nil
+        }
+        let importedIDs = Set(imported.map { $0.id })
+        let removedCount = servers.filter { !importedIDs.contains($0.id) }.count
+        servers = imported.map { fillingToken($0) }
+        if !servers.contains(where: { $0.id == currentServerID }) {
+            currentServerID = servers.first?.id
+        }
+        persist()
+        return (servers.count, removedCount)
+    }
+
     /// 持久化 + bridge 同步（唯一的 bridge 写回路径，审核返工 #5）。
     private func persist() {
         if let data = try? JSONEncoder().encode(servers) {

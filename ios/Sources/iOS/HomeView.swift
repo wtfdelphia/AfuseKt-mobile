@@ -12,6 +12,11 @@ import SwiftUI
 ///   有则进 Emby 详情，无则展示 TMDB 详情 + 「在 Emby 中查找」）；
 /// - 「内容源」分节（Alist / WebDAV 浏览入口）；
 /// - 「Trakt 追剧日历」分节（登录后按日期分组；与聚合历史互斥语义见设置）。
+///
+/// batch2 G8 增量：首页形态切换（AppSettings.homeMode）——
+/// 推荐轮播（现状）/ 媒体库首页（电影、电视剧分面横排）/
+/// 本地库首页（本地播放记录展示，G7 未做的退化实现）；
+/// 轮播细配：简介显隐 / 首栏目标题隐藏 / 轮播降质。
 struct HomeView: View {
     @EnvironmentObject private var appState: AppState
     @ObservedObject private var watchHistory = WatchHistoryStore.shared
@@ -21,6 +26,9 @@ struct HomeView: View {
     @State private var carouselItems: [EmbyItem] = []
     @State private var resumeItems: [EmbyItem] = []
     @State private var recentItems: [EmbyItem] = []
+    /// G8 媒体库首页分面数据（电影 / 电视剧）。
+    @State private var movieItems: [EmbyItem] = []
+    @State private var seriesItems: [EmbyItem] = []
     @State private var tmdbItems: [TmdbItem] = []
     @State private var traktCalendar: [TraktCalendarEpisode] = []
     @State private var isLoading = false
@@ -64,7 +72,10 @@ struct HomeView: View {
                 Task { await reload() }
             }
         } else if carouselItems.isEmpty, recentItems.isEmpty, continueItems.isEmpty,
-                  tmdbItems.isEmpty, contentManager.sources.isEmpty, traktCalendar.isEmpty {
+                  tmdbItems.isEmpty, contentManager.sources.isEmpty, traktCalendar.isEmpty,
+                  movieItems.isEmpty, seriesItems.isEmpty,
+                  // 本地库首页自管空态（播放记录），不走整页空状态。
+                  settings.homeMode != .localLibrary {
             EmptyStateView(title: "暂无内容",
                            message: "确认 Emby 服务器上已有内容后下拉刷新。",
                            systemImage: "film",
@@ -74,30 +85,45 @@ struct HomeView: View {
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    // 轮播：TMDB 数据源（useTmdbHome + key）或媒体库 Top 推荐。
-                    if usesTmdbHome, !tmdbItems.isEmpty {
-                        tmdbCarousel
-                    } else if let client {
-                        if !carouselItems.isEmpty {
-                            carousel(client: client)
-                        }
-                        if !continueItems.isEmpty {
-                            HorizontalPosterRow(title: "继续观看",
-                                                items: continueItems,
-                                                client: client) { item in
-                                DetailView(item: item)
+                    if settings.homeMode == .localLibrary {
+                        // G8 本地库首页（退化实现）：本地播放记录。
+                        localLibraryHome
+                    } else {
+                        // 轮播：TMDB 数据源（useTmdbHome + key）或媒体库 Top 推荐。
+                        if usesTmdbHome, !tmdbItems.isEmpty {
+                            tmdbCarousel
+                        } else if let client {
+                            if settings.homeMode == .mediaLibrary {
+                                // G8 媒体库首页：电影 / 电视剧分面横排。
+                                mediaLibraryHome(client: client)
+                            }
+                            if settings.homeMode != .mediaLibrary, !carouselItems.isEmpty {
+                                carousel(client: client)
+                            }
+                            if !continueItems.isEmpty {
+                                // G8 首栏目标题隐藏：继续观看是首行（存在时）。
+                                HorizontalPosterRow(title: "继续观看",
+                                                    items: continueItems,
+                                                    client: client,
+                                                    showsTitle: !settings.carouselHideFirstRowTitle) { item in
+                                    DetailView(item: item)
+                                }
+                            }
+                            if !recentItems.isEmpty {
+                                HorizontalPosterRow(title: "最近添加",
+                                                    items: recentItems,
+                                                    client: client,
+                                                    // 继续观看为空时本行才是首行。
+                                                    showsTitle: continueItems.isEmpty
+                                                        ? !settings.carouselHideFirstRowTitle
+                                                        : true) { item in
+                                    DetailView(item: item)
+                                }
                             }
                         }
-                        if !recentItems.isEmpty {
-                            HorizontalPosterRow(title: "最近添加",
-                                                items: recentItems,
-                                                client: client) { item in
-                                DetailView(item: item)
-                            }
-                        }
+                        contentSourceSection
+                        traktCalendarSection
                     }
-                    contentSourceSection
-                    traktCalendarSection
                 }
                 .padding(.vertical, 16)
             }
@@ -234,6 +260,22 @@ struct HomeView: View {
         }
 
         guard let client else { return }
+
+        // G8 媒体库首页：电影 / 电视剧分行拉取（DateCreated 降序）。
+        if settings.homeMode == .mediaLibrary {
+            movieItems = (try? await client.fetchItems(types: ["Movie"],
+                                                       parentID: nil,
+                                                       recursive: true,
+                                                       limit: 30,
+                                                       sortBy: "DateCreated",
+                                                       descending: true)) ?? []
+            seriesItems = (try? await client.fetchItems(types: ["Series"],
+                                                        parentID: nil,
+                                                        recursive: true,
+                                                        limit: 30,
+                                                        sortBy: "DateCreated",
+                                                        descending: true)) ?? []
+        }
         do {
             async let carouselRequest = client.fetchItems(types: ["Movie", "Series"],
                                                           parentID: nil,
@@ -251,6 +293,60 @@ struct HomeView: View {
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: G8 首页形态分支
+
+    /// G8 媒体库首页：电影 / 电视剧分面横排（fetchItems 分面数据，
+    /// reload() 拉取；单面为空则不渲染该行）。
+    private func mediaLibraryHome(client: EmbyClient) -> some View {
+        VStack(alignment: .leading, spacing: 24) {
+            if !movieItems.isEmpty {
+                HorizontalPosterRow(title: "电影",
+                                    items: movieItems,
+                                    client: client) { item in
+                    DetailView(item: item)
+                }
+            }
+            if !seriesItems.isEmpty {
+                HorizontalPosterRow(title: "电视剧",
+                                    items: seriesItems,
+                                    client: client) { item in
+                    DetailView(item: item)
+                }
+            }
+        }
+    }
+
+    /// G8 本地库首页（退化实现，PLAN batch2 允许）：本地播放记录网格展示；
+    /// G7 本地库 + NFO 落地后此处替换为本地文件浏览。
+    private var localLibraryHome: some View {
+        let records = watchHistory.records(forServerID: currentServerIDString)
+        return VStack(alignment: .leading, spacing: 10) {
+            SectionHeader(title: "播放记录")
+            if records.isEmpty {
+                EmptyStateView(title: "暂无播放记录",
+                               message: "用内建播放器观看后，这里会按最近观看时间展示。",
+                               systemImage: "clock")
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 12)],
+                          spacing: 12) {
+                    ForEach(records) { record in
+                        let item = EmbyItem(id: record.itemID,
+                                            name: record.itemName,
+                                            type: record.type ?? "Movie",
+                                            productionYear: record.productionYear)
+                        NavigationLink {
+                            DetailView(item: item)
+                        } label: {
+                            PosterCell(item: item, client: client, posterWidth: 100)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal)
+            }
         }
     }
 
@@ -352,12 +448,14 @@ struct HomeView: View {
 private struct HomeCarouselCard: View {
     let item: EmbyItem
     let client: EmbyClient
+    @ObservedObject private var settings = AppSettings.shared
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
+            // G8 轮播降质：360 宽背景图（strings.xml: banner_lower_quality_tip）。
             CachedPosterImage(url: client.itemImageURL(itemID: item.id,
                                                        type: "Backdrop",
-                                                       maxWidth: 720),
+                                                       maxWidth: settings.carouselLowerQuality ? 360 : 720),
                               cornerRadius: 16)
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.name)
@@ -367,7 +465,9 @@ private struct HomeCarouselCard: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                if let overview = item.overview, !overview.isEmpty {
+                // G8：banner_show_overview 关闭后不展示影视简介。
+                if settings.carouselShowOverview,
+                   let overview = item.overview, !overview.isEmpty {
                     Text(overview)
                         .font(.caption)
                         .foregroundStyle(.secondary)

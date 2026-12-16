@@ -22,6 +22,11 @@ struct SettingsView: View {
     @State private var traktMessage: String?
     @State private var manualTraktToken = ""
 
+    // batch2 G6 —— 云同步
+    @State private var cloudBusy = false
+    @State private var cloudMessage: String?
+    @State private var showCloudDeleteConfirm = false
+
     private var entitlements: EntitlementStore { appState.entitlements }
 
     /// 默认倍速候选（与播放器 PlayerView.playbackRates 对齐）。
@@ -32,6 +37,17 @@ struct SettingsView: View {
             Form {
                 membershipSection
                 playerSection
+                #if os(iOS)
+                // G8 首页节：仅 iOS（tvOS 首页是 TVHomeView，不受形态设置影响）。
+                homeSection
+                // G9 导航节：底部 tab 显隐/排序与启动首页（tvOS 无底部导航）。
+                navigationSection
+                // G6 云同步节：仅官方账号登录后可见（isLoggedIn 非 Observable——
+                // 登录/退出后返回设置页下次进入刷新，与 AccountView 同语义）。
+                if appState.accountService.isLoggedIn {
+                    cloudSyncSection
+                }
+                #endif
                 subtitleSection
                 onlineSubtitleSection
                 danmakuSection
@@ -124,6 +140,19 @@ struct SettingsView: View {
 
     private var playerSection: some View {
         Section("播放器") {
+            #if os(iOS)
+            // G5：当前播放器（tvOS 无外部播放器，仅地址模式生效）。
+            Picker("当前播放器", selection: $appSettings.preferredPlayer) {
+                ForEach(PlayerChoice.allCases) { choice in
+                    Text(choice.displayName).tag(choice)
+                }
+            }
+            #endif
+            Picker("播放地址模式", selection: $appSettings.streamAddressMode) {
+                ForEach(StreamAddressMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
             Picker("默认倍速", selection: $appSettings.defaultPlaybackRate) {
                 ForEach(Self.playbackRateOptions, id: \.self) { rate in
                     Text(String(format: "×%.2g", rate)).tag(rate)
@@ -137,9 +166,217 @@ struct SettingsView: View {
             #endif
             Toggle("播放器截图", isOn: $appSettings.screenshotEnabled)
         } footer: {
-            Text("「从头播放提示」：上次播放接近结尾时询问是否从头播放，关闭后直接续播。")
+            Text("「从头播放提示」：上次播放接近结尾时询问是否从头播放，关闭后直接续播。第三方播放器模式无播放记录；「原画（直出）」由服务器直出原文件不转码，大文件建议局域网使用。")
         }
     }
+
+    // MARK: 首页（batch2 G8，iOS only）
+
+    /// G8 首页形态与轮播细配（tvOS 首页是 TVHomeView，不消费这些设置）。
+    private var homeSection: some View {
+        Section("首页") {
+            Picker("首页形态", selection: $appSettings.homeMode) {
+                ForEach(HomeMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+            Toggle("轮播展示简介", isOn: $appSettings.carouselShowOverview)
+            Toggle("隐藏首栏目标题", isOn: $appSettings.carouselHideFirstRowTitle)
+            Toggle("降低轮播画质", isOn: $appSettings.carouselLowerQuality)
+        } footer: {
+            Text("「轮播展示简介」关闭后，轮播将不展示影视简介；媒体库首页 = 电影/电视剧分面横排；本地库首页当前以本地播放记录展示（退化实现，本地库 NFO 落地后替换）。")
+        }
+    }
+
+    #if os(iOS)
+    // MARK: 云同步（batch2 G6，iOS only）
+
+    /// G6 云同步：APP 配置 + 资源库两类快照上传/拉取（资源库为 Pro 门控语义——
+    /// strings.xml: vip_feature_library_sync「APP 配置云同步」/
+    /// vip_feature_library_source_sync「资源库云同步」；本定制版 Pro 恒开，
+    /// 锁形图标按 entitlements.isPro 预留）。
+    private var cloudSyncSection: some View {
+        Section("云同步") {
+            HStack {
+                Text("上次同步")
+                Spacer()
+                Text(cloudLastSyncText)
+                    .foregroundStyle(.secondary)
+            }
+            Button {
+                Task { await uploadCloudSettings() }
+            } label: {
+                HStack {
+                    if cloudBusy { ProgressView() }
+                    Text("上传当前配置")
+                }
+            }
+            Button {
+                Task { await pullCloudSettings() }
+            } label: {
+                Text("拉取云端配置")
+            }
+            Button {
+                Task { await uploadCloudLibrary() }
+            } label: {
+                HStack {
+                    if !entitlements.isPro {
+                        Image(systemName: "lock.fill")
+                    }
+                    Text("上传资源库")
+                }
+            }
+            Button {
+                Task { await pullCloudLibrary() }
+            } label: {
+                HStack {
+                    if !entitlements.isPro {
+                        Image(systemName: "lock.fill")
+                    }
+                    Text("拉取资源库")
+                }
+            }
+            Button(role: .destructive) {
+                showCloudDeleteConfirm = true
+            } label: {
+                Text("删除云端配置")
+            }
+            if let cloudMessage {
+                Text(cloudMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } footer: {
+            Text("选择从云端同步配置或者上传当前配置；token 只存本机 Keychain、不进云端。⚠️ 一旦更改邮箱，所有云端配置都会失效，所有设备需要重新登录！")
+        }
+        .confirmationDialog("删除云端配置？", isPresented: $showCloudDeleteConfirm) {
+            Button("删除", role: .destructive) {
+                Task { await deleteCloudConfig() }
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private var cloudLastSyncText: String {
+        guard let date = appSettings.lastCloudSync else { return "从未" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+
+    private var cloudService: CloudSyncService { CloudSyncService() }
+
+    private func uploadCloudSettings() async {
+        cloudBusy = true
+        defer { cloudBusy = false }
+        do {
+            try await cloudService.upload(kind: .appSettings,
+                                          payload: appSettings.exportSettingsSnapshot())
+            appSettings.lastCloudSync = Date()
+            cloudMessage = "配置已上传"
+        } catch {
+            cloudMessage = error.localizedDescription
+        }
+    }
+
+    private func pullCloudSettings() async {
+        cloudBusy = true
+        defer { cloudBusy = false }
+        do {
+            guard let data = try await cloudService.fetch(kind: .appSettings) else {
+                cloudMessage = "云端暂无配置，请先上传"
+                return
+            }
+            try appSettings.importSettingsSnapshot(data)
+            appSettings.lastCloudSync = Date()
+            cloudMessage = "云端配置已合并到本机"
+        } catch {
+            cloudMessage = error.localizedDescription
+        }
+    }
+
+    private func uploadCloudLibrary() async {
+        cloudBusy = true
+        defer { cloudBusy = false }
+        do {
+            let payload = try appState.serverManager.exportSnapshot()
+            try await cloudService.upload(kind: .library, payload: payload)
+            appSettings.lastCloudSync = Date()
+            cloudMessage = "资源库已上传"
+        } catch {
+            cloudMessage = error.localizedDescription
+        }
+    }
+
+    private func pullCloudLibrary() async {
+        cloudBusy = true
+        defer { cloudBusy = false }
+        do {
+            guard let data = try await cloudService.fetch(kind: .library) else {
+                cloudMessage = "云端暂无资源库，请先上传"
+                return
+            }
+            if let result = appState.serverManager.importSnapshot(data) {
+                appSettings.lastCloudSync = Date()
+                // strings.xml: library_sync_pull_result。
+                cloudMessage = String(format: "已同步 %d 个资源库，从本机移除 %d 个",
+                                      result.synced, result.removed)
+            } else {
+                // strings.xml: library_sync_invalid_data。
+                cloudMessage = "云端资源库数据无效，已保留本地资源库"
+            }
+        } catch {
+            cloudMessage = error.localizedDescription
+        }
+    }
+
+    private func deleteCloudConfig() async {
+        cloudBusy = true
+        defer { cloudBusy = false }
+        do {
+            try await cloudService.delete(kind: .appSettings)
+            // strings.xml: cloud_delete_success / cloud_delete_failed。
+            cloudMessage = "云端配置删除成功"
+        } catch {
+            cloudMessage = "云端配置删除失败，请稍后重试（\(error.localizedDescription)）"
+        }
+    }
+
+    // MARK: 导航（batch2 G9，iOS only）
+
+    /// G9 APP 导航配置（strings.xml: app_home_config「APP导航配置」/
+    /// app_home_config_tip「配置APP的底部导航栏目」）：勾选控制 tab 显隐；
+    /// 首页与设置恒显（RootTabView pinned）。排序跟随注册表固定顺序
+    /// （G9 验收只需显隐 + 启动落点，拖拽排序留后续）。
+    /// 注：定义本体也要 #if os(iOS) 守卫——tvOS target 不编译
+    /// Sources/iOS/RootTabView，裸引用会挂 tvOS 编译。
+    private var navigationSection: some View {
+        Section("APP 导航配置") {
+            ForEach(RootTabView.tabRegistry.filter { !$0.pinned }) { tab in
+                Toggle(isOn: Binding(
+                    get: { !appSettings.hiddenTabs.contains(tab.key) },
+                    set: { shown in
+                        var hidden = appSettings.hiddenTabs
+                        if shown {
+                            hidden.removeAll { $0 == tab.key }
+                        } else if !hidden.contains(tab.key) {
+                            hidden.append(tab.key)
+                        }
+                        appSettings.hiddenTabs = hidden
+                    })) {
+                    Label(tab.title, systemImage: tab.systemImage)
+                }
+            }
+            Picker("启动首页", selection: $appSettings.launchTab) {
+                ForEach(RootTabView.tabRegistry) { tab in
+                    Text(tab.title).tag(tab.key)
+                }
+            }
+        } footer: {
+            Text("首页与设置恒显；「启动首页」决定杀进程重进后的首屏落点。")
+        }
+    }
+    #endif
 
     // MARK: 字幕
 

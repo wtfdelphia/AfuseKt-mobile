@@ -102,6 +102,25 @@ struct PlayerView: View {
 
     private var flags: FeatureFlags { appState.featureFlags }
 
+    // MARK: 第三方播放器 / 地址模式（batch2 G5）
+
+    /// G5：第三方播放器模式（iOS only；直链模式保持内建播放——内容源 URL
+    /// 交给外部播放器意义不大，且 ShareLink 只承载服务器地址）。
+    /// tvOS 恒 false：TV 无外部播放器，仅地址模式生效。
+    private var isExternalPlayer: Bool {
+        #if os(iOS)
+        return settings.preferredPlayer != .embedded && directStreamURL == nil
+        #else
+        return false
+        #endif
+    }
+
+    /// 外部播放器的播放地址（按设置的地址模式构造：原画直出 / 转码 HLS）。
+    private var externalStreamURL: URL? {
+        guard let client = appState.makeClient() else { return nil }
+        return client.streamURL(itemID: currentEpisode.id, mode: settings.streamAddressMode)
+    }
+
     /// 占位骨架（mediaSelectionGroup 拿不到时的回退 UI）。
     private var audioTracks: [MediaTrack] = [
         MediaTrack(id: "auto", label: "自动"),
@@ -126,8 +145,19 @@ struct PlayerView: View {
     }
 
     var body: some View {
-        videoLayer
-            .scaleEffect(videoScale)
+        Group {
+            #if os(iOS)
+            if isExternalPlayer {
+                externalPlayerPanel
+            } else {
+                videoLayer
+            }
+            #else
+            // tvOS 无外部播放器：恒内建（isExternalPlayer 亦恒 false）。
+            videoLayer
+            #endif
+        }
+        .scaleEffect(videoScale)
             .ignoresSafeArea()
             .overlay(danmakuLayer)
             .overlay(speedIndicator, alignment: .topLeading)
@@ -169,6 +199,46 @@ struct PlayerView: View {
     }
 
     // MARK: 视频层
+
+    #if os(iOS)
+    /// G5 第三方播放器面板（strings.xml: go_other_player「使用第三方播放器」+
+    /// setting_third_party_player_tip「默认使用第三方播放器，无播放记录」）。
+    /// iOS 无 VLC/Infuse URL scheme 公开约定 → 用 ShareLink 把播放地址交给
+    /// 外部播放器（两者均支持「通过链接打开」）；「返回内建播放器」即改回设置。
+    private var externalPlayerPanel: some View {
+        VStack(spacing: 16) {
+            Text(currentEpisode.name)
+                .font(.title2.bold())
+                .multilineTextAlignment(.center)
+            Text("使用第三方播放器，无播放记录")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            if let url = externalStreamURL {
+                ShareLink(item: url) {
+                    Label("用 \(settings.preferredPlayer.displayName) 打开",
+                          systemImage: "square.and.arrow.up")
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+                Text(url.absoluteString)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.center)
+            } else {
+                Text("无法构造播放地址（缺少服务器配置）")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Button("返回内建播放器") {
+                settings.preferredPlayer = .embedded
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    #endif
 
     @ViewBuilder
     private var videoLayer: some View {
@@ -551,6 +621,8 @@ struct PlayerView: View {
     // MARK: 播放控制
 
     private func startPlayback() {
+        // G5：外部播放器模式不建 AVPlayer（面板经 ShareLink 交付地址）。
+        guard !isExternalPlayer else { return }
         prepare(toPlay: currentEpisode)
     }
 
@@ -561,7 +633,8 @@ struct PlayerView: View {
         if let directStreamURL {
             url = directStreamURL
         } else if let client = appState.makeClient(),
-                  let resolved = client.streamingURL(itemID: target.id) {
+                  let resolved = client.streamURL(itemID: target.id,
+                                                  mode: settings.streamAddressMode) {
             url = resolved
         } else {
             message = "缺少服务器配置"
