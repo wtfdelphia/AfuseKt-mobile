@@ -7,12 +7,18 @@ final class AppState: ObservableObject {
     /// 当前 Emby 服务器配置；持久化在 App Group（group.com.attempt.afusekt），tvOS 端可读。
     @Published var serverConfig: EmbyServerConfig?
 
+    /// 多服务器管理（Phase A）：列表 / 当前选择持久化在 App Group。
+    let serverManager: ServerManager
+
     let entitlements: EntitlementStore
     let bridge: EmbyLANWriteBridge
     let purchaseService: PurchaseService
     let telemetry: Telemetry
     /// 官方账号服务（https://www.attemptd.work）；tvOS 上默认跳过登录。
     let accountService: OfficialAccountService
+
+    /// ServerManager 订阅（当前服务器变化 → 同步 serverConfig）。
+    private var cancellables = Set<AnyCancellable>()
 
     var isServerConfigured: Bool {
         serverConfig?.hasCredentials ?? false
@@ -28,15 +34,35 @@ final class AppState: ObservableObject {
         self.purchaseService = LocalUnlockPurchaseService(entitlements: .shared)
         self.telemetry = NullTelemetry()
         self.accountService = AccountServiceFactory.makeDefault()
+        self.serverManager = .shared
         // 从 App Group 读取共享配置：iOS 端上次登录的服务器，tvOS 端直接可用。
         self.serverConfig = bridge.loadServerConfig()
+        // 多服务器：当前服务器变化（新增 / 编辑 / 切换 / 删除）时同步 serverConfig；
+        // WriteBridge 的写回由 ServerManager 内部完成（tvOS 端读取路径不变）。
+        self.serverManager.$currentServer
+            .removeDuplicates()
+            .sink { [weak self] config in
+                self?.serverConfig = config
+            }
+            .store(in: &self.cancellables)
     }
 
     func configure(_ config: EmbyServerConfig) {
         serverConfig = config
         bridge.saveServerConfig(config)
+        serverManager.add(config)
         telemetry.screenView("library")
         telemetry.logEvent("server_configured", parameters: ["host": config.host])
+    }
+
+    /// 切换当前服务器（多服务器管理）。
+    func setCurrentServer(id: UUID) {
+        serverManager.setCurrent(id: id)
+    }
+
+    /// 删除一台服务器（当前服务器被删时自动回退）。
+    func removeServer(_ config: EmbyServerConfig) {
+        serverManager.remove(config)
     }
 
     func makeClient() -> EmbyClient? {

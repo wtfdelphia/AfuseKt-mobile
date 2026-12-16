@@ -62,6 +62,10 @@ struct EmbyItem: Codable, Identifiable, Hashable {
     var episodeNumber: Int?
     var communityRating: Double?
     var dateCreated: String?
+    /// 类型 / 流派（BasicFilter「类型筛选」数据源；Emby 返回逗号无关数组）。
+    var genres: [String]?
+    /// 官方分级（家长分级展示用）。
+    var officialRating: String?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id"
@@ -75,6 +79,8 @@ struct EmbyItem: Codable, Identifiable, Hashable {
         case episodeNumber = "IndexNumber"
         case communityRating = "CommunityRating"
         case dateCreated = "DateCreated"
+        case genres = "Genres"
+        case officialRating = "OfficialRating"
     }
 
     var runTimeMinutes: Int? {

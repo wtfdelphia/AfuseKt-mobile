@@ -1,18 +1,139 @@
 import SwiftUI
 
-/// iOS 首启配置页：局域网 mDNS 发现（NetService 封装）+ 手动 IP 兜底 + 账号认证。
+/// iOS 首启配置页（Phase A §3-2 多服务器版）：
+/// 「服务列表 + 添加（mDNS 发现沿用 LANDiscovery + 手动输入）/ 编辑 / 删除 / 切换当前」。
+/// 配置存 ServerManager（App Group 多份 JSON），当前服务器同步写回 WriteBridge 单份配置。
 struct ServerSetupView: View {
     @EnvironmentObject private var appState: AppState
+    @ObservedObject private var manager = ServerManager.shared
+    @ObservedObject private var theme = ThemeStore.shared
+
+    @State private var showingAddSheet = false
+    @State private var editingConfig: EmbyServerConfig?
+
+    var body: some View {
+        NavigationView {
+            List {
+                serverListSection
+                addSection
+            }
+            .navigationTitle("连接 Emby 服务器")
+            .toolbar {
+                ToolbarItem(placement: .automatic) {
+                    Button {
+                        showingAddSheet = true
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .accessibilityLabel("添加服务器")
+                }
+            }
+            .sheet(isPresented: $showingAddSheet) {
+                ServerEditorView()
+            }
+            .sheet(item: $editingConfig) { config in
+                ServerEditorView(existing: config)
+            }
+        }
+        .navigationViewStyle(.stack)
+        .tint(theme.accent)
+    }
+
+    // MARK: 服务列表
+
+    private var serverListSection: some View {
+        Section("我的服务器") {
+            if manager.servers.isEmpty {
+                Text("还没有服务器，点右上角 + 添加一台。")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(manager.servers) { config in
+                Button {
+                    // 点按 = 切换当前服务器。
+                    manager.setCurrent(id: config.id)
+                    appState.telemetry.logEvent("server_switched", parameters: ["host": config.host])
+                } label: {
+                    serverRow(config)
+                }
+                .buttonStyle(.plain)
+                .swipeActions(edge: .trailing) {
+                    Button(role: .destructive) {
+                        manager.remove(config)
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                    Button {
+                        editingConfig = config
+                    } label: {
+                        Label("编辑", systemImage: "pencil")
+                    }
+                    .tint(.blue)
+                }
+            }
+        } footer: {
+            Text("连接成功后写入 App Group，tvOS 端免登录直接使用同一台服务器。")
+        }
+    }
+
+    private func serverRow(_ config: EmbyServerConfig) -> some View {
+        HStack {
+            Image(systemName: "network")
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(config.name)
+                    .foregroundStyle(.primary)
+                Text("\(config.useHTTPS ? "https" : "http")://\(config.host):\(config.port)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if manager.currentServer?.id == config.id {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(theme.accent)
+            }
+        }
+    }
+
+    private var addSection: some View {
+        Section {
+            Button {
+                showingAddSheet = true
+            } label: {
+                Label("添加服务器", systemImage: "plus.circle")
+            }
+        }
+    }
+}
+
+// MARK: - 服务器编辑页（添加 / 编辑共用）
+
+/// 添加 / 编辑单台服务器：局域网 mDNS 发现（LANDiscovery）+ 手动输入 + 账号认证。
+private struct ServerEditorView: View {
+    @EnvironmentObject private var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var manager = ServerManager.shared
     @StateObject private var discovery = LANDiscovery()
 
-    @State private var serverName = "我的 Emby"
-    @State private var host = ""
-    @State private var port = "8096"
-    @State private var useHTTPS = false
-    @State private var username = ""
+    /// nil = 添加；非 nil = 编辑该配置。
+    let existing: EmbyServerConfig?
+
+    @State private var serverName: String
+    @State private var host: String
+    @State private var port: String
+    @State private var useHTTPS: Bool
+    @State private var username: String
     @State private var password = ""
     @State private var isConnecting = false
     @State private var errorMessage: String?
+
+    init(existing: EmbyServerConfig? = nil) {
+        self.existing = existing
+        _serverName = State(initialValue: existing?.name ?? "我的 Emby")
+        _host = State(initialValue: existing?.host ?? "")
+        _port = State(initialValue: existing.map { String($0.port) } ?? "8096")
+        _useHTTPS = State(initialValue: existing?.useHTTPS ?? false)
+        _username = State(initialValue: existing?.username ?? "")
+    }
 
     var body: some View {
         NavigationView {
@@ -22,7 +143,12 @@ struct ServerSetupView: View {
                 accountSection
                 connectSection
             }
-            .navigationTitle("连接 Emby 服务器")
+            .navigationTitle(existing == nil ? "添加服务器" : "编辑服务器")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
         }
         .navigationViewStyle(.stack)
         .onAppear { discovery.start() }
@@ -96,7 +222,7 @@ struct ServerSetupView: View {
             } label: {
                 HStack {
                     if isConnecting { ProgressView() }
-                    Text(isConnecting ? "连接中…" : "连接")
+                    Text(isConnecting ? "连接中…" : (existing == nil ? "添加并连接" : "保存"))
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -108,7 +234,7 @@ struct ServerSetupView: View {
                     .foregroundStyle(.red)
             }
         } footer: {
-            Text("连接成功后写入 App Group，tvOS 端免登录直接使用同一台服务器。")
+            Text("保存后设为当前服务器；当前服务器同步写回 App Group，tvOS 端行为不变。")
         }
     }
 
@@ -124,23 +250,36 @@ struct ServerSetupView: View {
         let trimmedHost = host.trimmingCharacters(in: .whitespaces)
         let portNumber = Int(port) ?? 8096
         let name = serverName.isEmpty ? "我的 Emby" : serverName
+        let existingID = existing?.id
 
         Task {
             defer { isConnecting = false }
             do {
-                var config = EmbyServerConfig(name: name,
-                                              host: trimmedHost,
-                                              port: portNumber,
-                                              useHTTPS: useHTTPS,
-                                              username: username)
+                var config = existing ?? EmbyServerConfig(name: name,
+                                                          host: trimmedHost,
+                                                          port: portNumber,
+                                                          useHTTPS: useHTTPS,
+                                                          username: username)
+                config.name = name
+                config.host = trimmedHost
+                config.port = portNumber
+                config.useHTTPS = useHTTPS
+                config.username = username
                 let client = EmbyClient(config: config)
                 if !username.isEmpty || !password.isEmpty {
                     _ = try await client.authenticate(username: username, password: password)
                 }
                 config = client.config
-                appState.configure(config)
+
+                if let existingID {
+                    manager.update(config)
+                } else {
+                    manager.add(config)
+                }
+                appState.telemetry.screenView("library")
                 // 顺手同步一次资源库缓存，供 tvOS 读取。
                 _ = try? await LibrarySyncService(bridge: appState.bridge).syncFromEmby()
+                dismiss()
             } catch {
                 errorMessage = error.localizedDescription
             }

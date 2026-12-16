@@ -7,6 +7,7 @@ struct SettingsView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
     @StateObject private var appSettings = AppSettings.shared
+    @ObservedObject private var theme = ThemeStore.shared
 
     @State private var isRestoring = false
     @State private var restoreMessage: String?
@@ -21,6 +22,7 @@ struct SettingsView: View {
                 featureSection
                 playerSection
                 serverSection
+                themeSection
                 aboutSection
             }
             .navigationTitle("设置")
@@ -122,6 +124,34 @@ struct SettingsView: View {
             Text("定制版：永久 PRO · 无遥测/更新 · TV 免登录 · 局域网写入桥。")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    /// 主题色（Phase A §3-6 外观基座）：App Group 存储，双端共享。
+    private var themeSection: some View {
+        Section {
+            ForEach(ThemeColorOption.allCases) { option in
+                Button {
+                    theme.colorOption = option
+                } label: {
+                    HStack {
+                        Circle()
+                            .fill(option.color)
+                            .frame(width: 22, height: 22)
+                        Text(option.displayName)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if theme.colorOption == option {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(theme.accent)
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("主题色")
+        } footer: {
+            Text("可选主题色：选择一个您喜欢的主题色，立即生效（深色优先配色跟随系统）。")
         }
     }
 

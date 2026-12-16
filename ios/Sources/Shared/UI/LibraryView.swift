@@ -1,58 +1,170 @@
 import SwiftUI
 
-/// iOS 媒体库首页：最近加入的电影/剧集 + 聚合搜索（PRO）。
+// MARK: - 资源库分面 / 布局 / 排序（Phase A §3-4）
+
+/// 媒体库分面（电影 / 电视剧）。
+enum LibraryFacet: String, CaseIterable, Identifiable {
+    case movie = "电影"
+    case series = "电视剧"
+
+    var id: String { rawValue }
+}
+
+/// 布局模式：海报网格 / 列表。
+enum LibraryLayout {
+    case grid
+    case list
+}
+
+/// 排序选项（名称升/降、年份新/旧）。
+enum LibrarySortOption: String, CaseIterable, Identifiable {
+    case nameAsc = "名称（A–Z）"
+    case nameDesc = "名称（Z–A）"
+    case yearDesc = "年份（最新优先）"
+    case yearAsc = "年份（最早优先）"
+
+    var id: String { rawValue }
+
+    /// Emby /Items 的 SortBy 参数。
+    var querySortBy: String {
+        switch self {
+        case .yearDesc, .yearAsc: return "ProductionYear"
+        default: return "SortName"
+        }
+    }
+
+    var isDescending: Bool {
+        switch self {
+        case .nameDesc, .yearDesc: return true
+        default: return false
+        }
+    }
+}
+
+/// 资源库（媒体库）：
+/// - 电影 / 电视剧分面（分段控件）；
+/// - 网格 / 列表布局切换、排序（名称 / 年份）、年份与类型（Genres）筛选；
+/// - 海报墙 LazyVGrid + ImageLoader + 占位态；
+/// - 电视剧支持季度 / 集数层级下钻（fetchChildren）；点按进 DetailView。
+///
+/// tvOS 说明：本文件在 Shared 下双端编译，全部使用双端可用 API
+/// （segmented Picker / LazyVGrid / sheet 筛选面板在 tvOS 均可编译）。
 struct LibraryView: View {
     @EnvironmentObject private var appState: AppState
+    @ObservedObject private var theme = ThemeStore.shared
+
+    @State private var facet: LibraryFacet = .movie
+    @State private var layout: LibraryLayout = .grid
+    @State private var sortOption: LibrarySortOption = .nameAsc
+    @State private var yearFilter: Int?
+    @State private var genreFilter: String?
+    @State private var showFilterSheet = false
 
     @State private var items: [EmbyItem] = []
+    /// 层级下钻路径末端（nil = 库根；Series/Season 点击后入栈）。
+    @State private var parentItem: EmbyItem?
     @State private var isLoading = false
     @State private var errorMessage: String?
-    @State private var searchText = ""
-    @State private var showSettings = false
 
-    private var flags: FeatureFlags { appState.featureFlags }
+    private var client: EmbyClient? { appState.makeClient() }
 
     var body: some View {
         NavigationView {
-            content
-                .navigationTitle(searchText.isEmpty ? "媒体库" : "搜索：\(searchText)")
-                .toolbar { toolbarContent }
+            VStack(spacing: 0) {
+                facetBar
+                content
+            }
+            .navigationTitle(parentItem?.name ?? "资源库")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { toolbarContent }
+            .sheet(isPresented: $showFilterSheet) {
+                LibraryFilterSheet(sortOption: $sortOption,
+                                   yearFilter: $yearFilter,
+                                   genreFilter: $genreFilter,
+                                   yearOptions: yearOptions,
+                                   genreOptions: genreOptions)
+            }
+            .onChange(of: sortOption) { _ in
+                Task { await reload() }
+            }
+            .refreshable { await reload() }
+            .task {
+                if items.isEmpty && !isLoading {
+                    await reload()
+                }
+            }
         }
         .navigationViewStyle(.stack)
-        .sheet(isPresented: $showSettings) {
-            SettingsView()
-        }
-        .searchable(text: $searchText, prompt: "聚合搜索（PRO）")
-        .onSubmit(of: .search) { load() }
-        .refreshable { await reload() }
-        .task { if items.isEmpty { await reload() } }
+        .tint(theme.accent)
     }
+
+    // MARK: 分面栏
+
+    private var facetBar: some View {
+        Picker("媒体库分面", selection: $facet) {
+            ForEach(LibraryFacet.allCases) { option in
+                Text(option.rawValue).tag(option)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .onChange(of: facet) { _ in
+            // 切分面：退出下钻、清空筛选后重载。
+            parentItem = nil
+            yearFilter = nil
+            genreFilter = nil
+            Task { await reload() }
+        }
+    }
+
+    // MARK: 工具栏
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        if parentItem != nil {
+            ToolbarItem(placement: .cancellationAction) {
+                Button {
+                    parentItem = nil
+                    Task { await reload() }
+                } label: {
+                    Label("返回上级", systemImage: "chevron.left")
+                }
+            }
+        }
+        ToolbarItem(placement: .automatic) {
+            Button {
+                layout = (layout == .grid) ? .list : .grid
+            } label: {
+                Image(systemName: layout == .grid ? "list.bullet" : "square.grid.2x2")
+            }
+            .accessibilityLabel(layout == .grid ? "切换为列表" : "切换为网格")
+        }
+        ToolbarItem(placement: .automatic) {
+            Button {
+                showFilterSheet = true
+            } label: {
+                Image(systemName: yearFilter != nil || genreFilter != nil
+                      ? "line.3.horizontal.decrease.circle.fill"
+                      : "line.3.horizontal.decrease.circle")
+            }
+            .accessibilityLabel("排序与筛选")
+        }
         ToolbarItem(placement: .automatic) {
             Button {
                 Task { await reload() }
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
+            .accessibilityLabel("刷新")
             .disabled(isLoading)
         }
-        ToolbarItem(placement: .automatic) {
-            Button {
-                showSettings = true
-            } label: {
-                Image(systemName: "gearshape")
-            }
-        }
-        ToolbarItem(placement: .automatic) {
-            NavigationLink {
-                WriteLogView()
-            } label: {
-                Image(systemName: "square.and.pencil")
-            }
-        }
     }
+
+    // MARK: 内容
 
     @ViewBuilder
     private var content: some View {
@@ -62,57 +174,172 @@ struct LibraryView: View {
                 Text("正在加载媒体库…").foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let errorMessage, items.isEmpty {
-            VStack(spacing: 12) {
-                Image(systemName: "exclamationmark.triangle").font(.largeTitle)
-                Text(errorMessage).multilineTextAlignment(.center)
-                Button("重试") { Task { await reload() } }
-                    .buttonStyle(.borderedProminent)
+        } else if let errorMessage, displayItems.isEmpty {
+            EmptyStateView(title: "加载失败",
+                           message: errorMessage,
+                           systemImage: "exclamationmark.triangle",
+                           retryTitle: "重试") {
+                Task { await reload() }
             }
-            .padding()
-        } else if items.isEmpty {
-            VStack(spacing: 8) {
-                Text("媒体库为空").font(.title3)
-                Text("确认 Emby 服务器上已有内容后下拉刷新。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
+        } else if displayItems.isEmpty {
+            EmptyStateView(title: parentItem == nil ? "媒体库为空" : "该目录下没有内容",
+                           message: parentItem == nil
+                           ? "确认 Emby 服务器上已有内容后刷新。"
+                           : nil,
+                           systemImage: "film",
+                           retryTitle: parentItem == nil ? "刷新" : nil,
+                           onRetry: parentItem == nil ? { Task { await reload() } } : nil)
+        } else if layout == .grid {
+            gridContent
         } else {
-            List(items) { item in
-                NavigationLink {
-                    DetailView(item: item)
-                } label: {
-                    LibraryRow(item: item, client: client)
-                }
-            }
-            .listStyle(.plain)
+            listContent
         }
     }
 
-    private var client: EmbyClient? { appState.makeClient() }
+    /// 海报墙：LazyVGrid + ImageLoader（占位/错误态在 CachedPosterImage 内）。
+    private var gridContent: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 14)],
+                      spacing: 16) {
+                ForEach(displayItems) { item in
+                    cell(for: item)
+                }
+            }
+            .padding()
+        }
+    }
+
+    private var listContent: some View {
+        List(displayItems) { item in
+            cell(for: item)
+        }
+        .listStyle(.plain)
+    }
+
+    /// 单元：Series / Season 点击下钻（fetchChildren），其余进详情。
+    @ViewBuilder
+    private func cell(for item: EmbyItem) -> some View {
+        let posterCell = PosterCell(item: item, client: client, posterWidth: 110)
+        if item.type == "Series" || item.type == "Season" {
+            Button {
+                parentItem = item
+                Task { await reload() }
+            } label: {
+                posterCell
+            }
+            .buttonStyle(.plain)
+        } else {
+            NavigationLink {
+                DetailView(item: item)
+            } label: {
+                posterCell
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    // MARK: 筛选（本地推断：Genres 拿不到时列表自然为空选项）
+
+    /// 本地筛选：年份 + 类型（Genres）；排序已由服务端完成。
+    private var displayItems: [EmbyItem] {
+        items.filter { item in
+            if let year = yearFilter, item.productionYear != year { return false }
+            if let genre = genreFilter, !(item.genres ?? []).contains(genre) { return false }
+            return true
+        }
+    }
+
+    private var yearOptions: [Int] {
+        Array(Set(items.compactMap(\.productionYear))).sorted(by: >)
+    }
+
+    private var genreOptions: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for item in items {
+            for genre in item.genres ?? [] where !seen.contains(genre) {
+                seen.insert(genre)
+                result.append(genre)
+            }
+        }
+        return result.sorted()
+    }
+
+    // MARK: 加载
 
     private func reload() async {
         guard let client else { return }
         isLoading = true
         defer { isLoading = false }
         do {
-            let term = searchText.trimmingCharacters(in: .whitespaces)
-            if !term.isEmpty && flags.aggregatedSearch {
-                items = try await client.fetchSearchResults(term: term)
-                appState.telemetry.logEvent("aggregated_search", parameters: ["term": term])
+            if let parent = parentItem {
+                // 层级下钻：Series → Seasons → Episodes。
+                items = try await client.fetchChildren(of: parent.id)
             } else {
-                items = try await client.fetchHomeItems()
+                let types: [String] = (facet == .movie) ? ["Movie"] : ["Series"]
+                items = try await client.fetchItems(types: types,
+                                                    parentID: nil,
+                                                    recursive: false,
+                                                    limit: 200,
+                                                    sortBy: sortOption.querySortBy,
+                                                    descending: sortOption.isDescending)
             }
             errorMessage = nil
         } catch {
             errorMessage = error.localizedDescription
         }
     }
+}
 
-    private func load() {
-        Task { await reload() }
+// MARK: - 排序与筛选面板
+
+/// 排序 / 年份 / 类型筛选面板（双端编译安全的 Form + Picker）。
+private struct LibraryFilterSheet: View {
+    @Binding var sortOption: LibrarySortOption
+    @Binding var yearFilter: Int?
+    @Binding var genreFilter: String?
+    let yearOptions: [Int]
+    let genreOptions: [String]
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Picker("排序", selection: $sortOption) {
+                    ForEach(LibrarySortOption.allCases) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+                Picker("年份", selection: $yearFilter) {
+                    Text("全部年份").tag(Int?.none)
+                    ForEach(yearOptions, id: \.self) { year in
+                        Text(String(year)).tag(Int?.some(year))
+                    }
+                }
+                Picker("类型", selection: $genreFilter) {
+                    Text("全部类型").tag(String?.none)
+                    ForEach(genreOptions, id: \.self) { genre in
+                        Text(genre).tag(String?.some(genre))
+                    }
+                }
+                Button("重置筛选") {
+                    sortOption = .nameAsc
+                    yearFilter = nil
+                    genreFilter = nil
+                }
+            }
+            .navigationTitle("排序与筛选")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
     }
 }
+
+// MARK: - 列表行（列表布局 / 搜索结果共用）
 
 /// 列表行：海报 + 名称 + 信息行。
 struct LibraryRow: View {
@@ -136,13 +363,8 @@ struct LibraryRow: View {
     @ViewBuilder
     private var poster: some View {
         if let client, let url = client.itemImageURL(itemID: item.id, maxWidth: 160) {
-            AsyncImage(url: url) { image in
-                image.resizable().aspectRatio(contentMode: .fill)
-            } placeholder: {
-                RoundedRectangle(cornerRadius: 6).fill(Color.gray.opacity(0.25))
-            }
-            .frame(width: 48, height: 72)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            CachedPosterImage(url: url, cornerRadius: 6)
+                .frame(width: 48, height: 72)
         } else {
             RoundedRectangle(cornerRadius: 6)
                 .fill(Color.gray.opacity(0.25))

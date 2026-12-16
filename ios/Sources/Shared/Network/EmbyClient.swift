@@ -183,7 +183,7 @@ final class EmbyClient {
             URLQueryItem(name: "Limit", value: "\(limit)"),
             URLQueryItem(name: "SortBy", value: sortBy),
             URLQueryItem(name: "SortOrder", value: descending ? "Descending" : "Ascending"),
-            URLQueryItem(name: "Fields", value: "Overview,ProductionYear,RunTimeTicks,CommunityRating,DateCreated"),
+            URLQueryItem(name: "Fields", value: "Overview,ProductionYear,RunTimeTicks,CommunityRating,DateCreated,Genres,OfficialRating"),
         ]
         if let parentID {
             query.append(URLQueryItem(name: "ParentId", value: parentID))
@@ -194,6 +194,32 @@ final class EmbyClient {
         let page: EmbyBaseItemPage<EmbyItem> =
             try await getJSON("emby/Items", query: query, as: EmbyBaseItemPage<EmbyItem>.self)
         return page.items
+    }
+
+    /// 最近播放（Resume）—— 首页「继续观看」服务端数据源。
+    /// 匿名访问（无 userID）或老版本 Emby 无该端点时，退化为按 DatePlayed 排序。
+    func fetchResumeItems(limit: Int = 30) async throws -> [EmbyItem] {
+        if !config.userID.isEmpty {
+            do {
+                let page: EmbyBaseItemPage<EmbyItem> = try await getJSON(
+                    "emby/Users/\(config.userID)/Items/Resume",
+                    query: [
+                        URLQueryItem(name: "Limit", value: "\(limit)"),
+                        URLQueryItem(name: "Fields",
+                                     value: "Overview,ProductionYear,RunTimeTicks,CommunityRating,Genres"),
+                    ],
+                    as: EmbyBaseItemPage<EmbyItem>.self)
+                return page.items
+            } catch {
+                // 落到下方退化路径。
+            }
+        }
+        return try await fetchItems(types: ["Movie", "Episode"],
+                                    parentID: nil,
+                                    recursive: true,
+                                    limit: limit,
+                                    sortBy: "DatePlayed",
+                                    descending: true)
     }
 
     func fetchItem(id: String) async throws -> EmbyItem {
