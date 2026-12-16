@@ -125,7 +125,7 @@ final class NoLoginAccountService: OfficialAccountService {
     }
 
     func login(username: String, password: String) async throws -> OfficialAccount {
-        try await currentAccount() ?? OfficialAccount(userID: "local", displayName: "本地用户", roles: [], tier: nil)
+        await currentAccount() ?? OfficialAccount(userID: "local", displayName: "本地用户", roles: [], tier: nil)
     }
 
     func logout() async {}

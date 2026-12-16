@@ -13,7 +13,7 @@ final class LibrarySyncService: ObservableObject {
 
     init(bridge: EmbyLANWriteBridge? = nil) {
         self.bridge = bridge ?? EmbyLANWriteBridge.shared
-        self.cachedItemCount = bridge.loadLibraryCache().count
+        self.cachedItemCount = self.bridge.loadLibraryCache().count
         self.lastSyncDate = UserDefaults.standard.object(forKey: Self.lastSyncKey) as? Date
     }
 
@@ -34,8 +34,9 @@ final class LibrarySyncService: ObservableObject {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
         let synced = await bridge.perform(.librarySync,
-                                          itemName: config.name,
-                                          detail: "同步 \(items.count) 个条目（\(formatter.string(from: Date()))）")
+                                          itemName: config.name) {
+            "同步 \(items.count) 个条目（\(formatter.string(from: Date()))）"
+        }
         _ = synced
         if synced {
             lastSyncDate = Date()
