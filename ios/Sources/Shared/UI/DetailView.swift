@@ -14,6 +14,7 @@ struct DetailView: View {
     @EnvironmentObject private var appState: AppState
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var danmakuStore = DanmakuStore.shared
+    @ObservedObject private var appSettings = AppSettings.shared
 
     @State private var detail: EmbyItem?
     @State private var children: [EmbyItem] = []
@@ -36,6 +37,12 @@ struct DetailView: View {
     @State private var actionMessage: String?
     @State private var showDeleteConfirm = false
     @State private var showDanmakuImporter = false
+
+    // Phase C：在线字幕（C3）/ 一键获取详情（C4 TMDB）
+    @State private var showSubtitleSearch = false
+    @State private var showTmdbFetchConfirm = false
+    @State private var tmdbSuggestion: TmdbDetail?
+    @State private var isFetchingTmdb = false
 
     private var flags: FeatureFlags { appState.featureFlags }
     private var bridge: EmbyLANWriteBridge { appState.bridge }
@@ -96,7 +103,20 @@ struct DetailView: View {
                     Label("播放", systemImage: "play.fill")
                 }
             }
+            // 在线字幕（Phase C C3；与 fileImporter 同级字幕文件并入此入口）。
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    showSubtitleSearch = true
+                } label: {
+                    Label("在线字幕", systemImage: "captions.bubble")
+                }
+                .disabled(!appSettings.onlineSubtitleEnabled)
+            }
         }
+        .sheet(isPresented: $showSubtitleSearch) {
+            SubtitleSearchView(item: displayedItem)
+        }
+        .sheet(isPresented: $showTmdbFetchConfirm) { tmdbFetchSheet }
         .sheet(isPresented: $showEditSheet) { editSheet }
         .confirmationDialog("删除条目", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
             Button("删除「\(displayedItem.name)」", role: .destructive) { deleteItem() }
@@ -349,6 +369,18 @@ struct DetailView: View {
             }
             .font(.footnote)
 
+            // 一键获取详情（Phase C C4：TMDB 匹配 → 回填建议 → 确认后写回 Emby）。
+            Button {
+                Task { await fetchTmdbSuggestion() }
+            } label: {
+                HStack {
+                    if isFetchingTmdb { ProgressView() }
+                    Label("一键获取详情（TMDB）", systemImage: "arrow.triangle.2.circlepath")
+                }
+            }
+            .font(.footnote)
+            .disabled(busyAction != nil || isFetchingTmdb)
+
             if let danmakuMessage = danmakuImportMessage {
                 Text(danmakuMessage)
                     .font(.footnote)
@@ -479,6 +511,94 @@ struct DetailView: View {
             }
             busyAction = nil
             actionMessage = ok ? "RemoteSearch/Apply 成功" : "RemoteSearch/Apply 失败"
+        }
+    }
+
+    // MARK: 一键获取详情（Phase C C4：TMDB 匹配 → 建议 → 写回）
+
+    /// TMDB 匹配：ProviderIds.Tmdb 已知直接走 detail；否则按名称（+年份）search。
+    /// 「填写 ID 时按电视剧 ID 匹配…」——Emby 已有 TMDB id 时最优先。
+    private func fetchTmdbSuggestion() async {
+        let settings = AppSettings.shared
+        guard !settings.tmdbApiKey.isEmpty else {
+            actionMessage = "TMDB 未配置：请在设置「TMDB」填 API key。"
+            return
+        }
+        isFetchingTmdb = true
+        defer { isFetchingTmdb = false }
+        let client = TmdbClient(settings: settings)
+        let year = displayedItem.productionYear.map(String.init)
+        do {
+            let suggestion = try await client.match(name: displayedItem.name,
+                                                    year: year,
+                                                    tmdbID: displayedItem.providerIds?.tmdb)
+            guard let suggestion, !suggestion.name.isEmpty else {
+                actionMessage = "TMDB 未匹配到「\(displayedItem.name)」"
+                return
+            }
+            tmdbSuggestion = suggestion
+            showTmdbFetchConfirm = true
+        } catch {
+            actionMessage = "TMDB 获取失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// TMDB 回填建议：用户确认后走既有 updateMetadata 写回 Emby。
+    private var tmdbFetchSheet: some View {
+        NavigationView {
+            Form {
+                if let suggestion = tmdbSuggestion {
+                    LabeledContent("名称", value: suggestion.name)
+                    if let year = suggestion.year, !year.isEmpty {
+                        LabeledContent("年份", value: year)
+                    }
+                    if let runtime = suggestion.runtimeMinutes, runtime > 0 {
+                        LabeledContent("时长", value: "\(runtime) 分钟")
+                    }
+                    if let overview = suggestion.overview, !overview.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("剧情").font(.caption).foregroundStyle(.secondary)
+                            Text(overview)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("一键获取详情")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showTmdbFetchConfirm = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("写回 Emby") {
+                        showTmdbFetchConfirm = false
+                        applyTmdbSuggestion()
+                    }
+                }
+            }
+        }
+    }
+
+    private func applyTmdbSuggestion() {
+        guard let client = appState.makeClient(), let suggestion = tmdbSuggestion else { return }
+        busyAction = "正在写回 TMDB 详情…"
+        let year = suggestion.year.flatMap(Int.init)
+        Task {
+            let ok = await bridge.perform(.metadataUpdate,
+                                          itemID: displayedItem.id,
+                                          itemName: suggestion.name) {
+                try await client.updateMetadata(itemID: displayedItem.id,
+                                                name: suggestion.name,
+                                                overview: suggestion.overview,
+                                                productionYear: year ?? displayedItem.productionYear)
+                return "TMDB 详情已写回"
+            }
+            busyAction = nil
+            actionMessage = ok ? "TMDB 详情已写回" : "TMDB 详情写回失败"
+            if ok {
+                detail?.name = suggestion.name
+                detail?.overview = suggestion.overview
+                if let year { detail?.productionYear = year }
+            }
         }
     }
 

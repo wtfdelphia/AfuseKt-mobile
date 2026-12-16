@@ -98,7 +98,8 @@ final class EmbyClient {
                       query: [URLQueryItem] = [],
                       body: Data? = nil,
                       contentType: String = "application/json") async throws -> Data {
-        let url = config.baseURL.appendingPathComponent(path)
+        // 多线路（Phase C C1）：REST 走生效线路（局域网优先 → 主线路 → 备用 → 原始地址）。
+        let url = config.effectiveBaseURL.appendingPathComponent(path)
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         if !query.isEmpty {
             components?.queryItems = query
@@ -286,7 +287,7 @@ final class EmbyClient {
     /// 图片 URL：Emby 支持 api_key 查询参数，可直接喂给 AsyncImage。
     func itemImageURL(itemID: String, type: String = "Primary", maxWidth: Int = 480) -> URL? {
         var components = URLComponents(
-            url: config.baseURL.appendingPathComponent("emby/Items/\(itemID)/Images/\(type)"),
+            url: config.effectiveBaseURL.appendingPathComponent("emby/Items/\(itemID)/Images/\(type)"),
             resolvingAgainstBaseURL: false)
         components?.queryItems = [
             URLQueryItem(name: "api_key", value: config.accessToken),
@@ -295,10 +296,55 @@ final class EmbyClient {
         return components?.url
     }
 
+    // MARK: 系统信息 / 线路探测（Phase C）
+
+    /// 系统信息（Public 端点，匿名可读）：ProductName 用于 Jellyfin 探测（C2），
+    /// LocalAddresses 用于「向当前服务请求可用线路」（C1；拿不到时 UI 提示手动添加）。
+    struct SystemInfo: Decodable {
+        var productName: String?
+        var version: String?
+        var localAddresses: [String]?
+
+        enum CodingKeys: String, CodingKey {
+            case productName = "ProductName"
+            case version = "Version"
+            case localAddresses = "LocalAddresses"
+        }
+
+        /// 探测服务类型（ProductName 含 jellyfin → .jellyfin，否则按 .emby 处理）。
+        var detectedKind: ServerKind {
+            (productName ?? "").lowercased().contains("jellyfin") ? .jellyfin : .emby
+        }
+    }
+
+    /// GET /emby/System/Info/Public。
+    func fetchSystemInfo() async throws -> SystemInfo {
+        try await getJSON("emby/System/Info/Public", as: SystemInfo.self)
+    }
+
+    /// 从服务获取线路候选：SystemInfo.LocalAddresses 过滤 http(s) 地址、去重、
+    /// 排除当前地址本身；空数组 = 「服务未返回可用线路，请手动添加」。
+    func fetchLineCandidates() async throws -> [String] {
+        let info = try await fetchSystemInfo()
+        let currentString = "\(config.useHTTPS ? "https" : "http")://\(config.host):\(config.port)"
+        var seen: Set<String> = [currentString]
+        var result: [String] = []
+        for raw in info.localAddresses ?? [] {
+            let candidate = raw.trimmingCharacters(in: .whitespaces)
+            guard candidate.hasPrefix("http://") || candidate.hasPrefix("https://"),
+                  !seen.contains(candidate) else { continue }
+            seen.insert(candidate)
+            result.append(candidate)
+        }
+        return result
+    }
+
     /// 播放流地址（HLS），供 AVPlayer 使用。
     func streamingURL(itemID: String) -> URL? {
         var components = URLComponents(
-            url: config.baseURL.appendingPathComponent("emby/Items/\(itemID)/master.m3u8"),
+            // Jellyfin 路径与 Emby 基本兼容（/emby 前缀两端通用）；
+            // Plex 独立 REST 接入点在 Phase D（GAP R2）。
+            url: config.effectiveBaseURL.appendingPathComponent("emby/Items/\(itemID)/master.m3u8"),
             resolvingAgainstBaseURL: false)
         components?.queryItems = [
             URLQueryItem(name: "api_key", value: config.accessToken),

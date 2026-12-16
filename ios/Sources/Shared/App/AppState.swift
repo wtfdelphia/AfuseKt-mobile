@@ -10,6 +10,9 @@ final class AppState: ObservableObject {
     /// 多服务器管理（Phase A）：列表 / 当前选择持久化在 App Group。
     let serverManager: ServerManager
 
+    /// 内容源管理（Phase C C2）：Alist / WebDAV 配置持久化在 App Group。
+    let contentSources: ContentSourceManager
+
     let entitlements: EntitlementStore
     let bridge: EmbyLANWriteBridge
     let purchaseService: PurchaseService
@@ -35,6 +38,7 @@ final class AppState: ObservableObject {
         self.telemetry = NullTelemetry()
         self.accountService = AccountServiceFactory.makeDefault()
         self.serverManager = .shared
+        self.contentSources = .shared
         // 从 App Group 读取共享配置：iOS 端上次登录的服务器，tvOS 端直接可用。
         self.serverConfig = bridge.loadServerConfig()
         // 多服务器：当前服务器变化（新增 / 编辑 / 切换 / 删除）时同步 serverConfig；

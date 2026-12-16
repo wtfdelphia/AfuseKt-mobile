@@ -16,6 +16,12 @@ struct SettingsView: View {
     @State private var showClearCacheConfirm = false
     @State private var clearCacheMessage: String?
 
+    // Phase C —— Trakt 设备码激活 / TMDB
+    @ObservedObject private var contentManager = ContentSourceManager.shared
+    @State private var traktDeviceCode: TraktDeviceCode?
+    @State private var traktMessage: String?
+    @State private var manualTraktToken = ""
+
     private var entitlements: EntitlementStore { appState.entitlements }
 
     /// 默认倍速候选（与播放器 PlayerView.playbackRates 对齐）。
@@ -27,10 +33,14 @@ struct SettingsView: View {
                 membershipSection
                 playerSection
                 subtitleSection
+                onlineSubtitleSection
                 danmakuSection
                 appearanceSection
                 librarySection
+                contentSourceSection
                 networkSection
+                tmdbSection
+                traktSection
                 serverSection
                 aboutSection
             }
@@ -233,8 +243,10 @@ struct SettingsView: View {
             }
             TextField("APP 全局忽略 HTTPS 证书域名", text: $appSettings.ignoredCertificateHosts)
                 #if os(iOS)
+                #if os(iOS)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                #endif
                 .keyboardType(.URL)
                 #endif
         } footer: {
@@ -248,7 +260,9 @@ struct SettingsView: View {
         Section("Emby 服务器") {
             if let config = appState.serverConfig {
                 LabeledContent("名称", value: config.name)
-                LabeledContent("地址", value: "\(config.baseURL.hostString):\(config.port)")
+                // Phase C：展示生效线路地址（局域网优先 → 主线路 → 备用 → 原始）。
+                LabeledContent("地址",
+                               value: "\(config.effectiveBaseURL.hostString):\(config.effectiveBaseURL.port ?? config.port)")
                 LabeledContent("用户", value: config.userName.isEmpty ? config.username : config.userName)
             } else {
                 Text("未配置").foregroundStyle(.secondary)
@@ -282,6 +296,160 @@ struct SettingsView: View {
                 clearCacheMessage = "缓存与观看记录已清理"
             }
             Button("取消", role: .cancel) {}
+        }
+    }
+
+    // MARK: 在线字幕（Phase C C3）
+
+    private var onlineSubtitleSection: some View {
+        Section("在线字幕") {
+            Toggle("在线字幕", isOn: $appSettings.onlineSubtitleEnabled)
+            TextField("assrt.net token（可留空免 key）", text: $appSettings.assrtToken)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                #endif
+            TextField("OpenSubtitles API key", text: $appSettings.openSubtitlesApiKey)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                #endif
+            TextField("射手网 API 密钥", text: $appSettings.shooterToken)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                #endif
+        } footer: {
+            Text("字幕服务由assrt.net提供；OpenSubtitles 服务账号每天提供 20 次下载额度。key 留空的来源显示「去配置」。")
+        }
+    }
+
+    // MARK: 内容源（Phase C C2）
+
+    private var contentSourceSection: some View {
+        Section("内容源") {
+            if contentManager.sources.isEmpty {
+                Text("还没有内容源；添加 Alist / WebDAV 后可在首页浏览播放。")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(contentManager.sources) { source in
+                NavigationLink {
+                    ContentSourceBrowserView(source: source)
+                } label: {
+                    HStack {
+                        Label(source.name, systemImage: "externaldrive.connected.to.line.below")
+                        Spacer()
+                        Text(source.kind.displayName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            #if os(iOS)
+            NavigationLink {
+                ContentSourceEditorView()
+            } label: {
+                Label("管理内容源", systemImage: "slider.horizontal.3")
+            }
+            #endif
+        } footer: {
+            Text("Strm 为内容源内的 .strm 文件形态：文件内容即播放地址，直接播放。")
+        }
+    }
+
+    // MARK: TMDB（Phase C C4）
+
+    private var tmdbSection: some View {
+        Section("TMDB") {
+            TextField("TMDB API key（v3 key 或 read token）", text: $appSettings.tmdbApiKey)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                #endif
+            Toggle("TMDB 首页", isOn: $appSettings.useTmdbHome)
+            Picker("轮播数据源", selection: $appSettings.homeCarouselSource) {
+                ForEach(HomeCarouselSource.allCases) { option in
+                    Text(option.displayName).tag(option)
+                }
+            }
+        } footer: {
+            Text("开启后首页将展示 TMDB 热门内容；轮播数据源即时生效（原语义「选择后次日生效」）。")
+        }
+    }
+
+    // MARK: Trakt（Phase C C5）
+
+    private var traktSection: some View {
+        Section("Trakt") {
+            HStack {
+                Image(systemName: appSettings.traktAccessToken.isEmpty ? "person.crop.circle" : "checkmark.circle.fill")
+                    .foregroundStyle(appSettings.traktAccessToken.isEmpty ? .secondary : .green)
+                Text(appSettings.traktAccessToken.isEmpty ? "未登录" : "已登录")
+                Spacer()
+            }
+            if let code = traktDeviceCode {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("设备码：\(code.userCode)")
+                        .font(.title3.bold().monospaced())
+                    Link("打开验证页", destination: URL(string: code.verificationURL) ?? URL(string: "https://trakt.tv/activate")!)
+                }
+            }
+            Button {
+                Task { await startTraktLogin() }
+            } label: {
+                Text(traktDeviceCode == nil ? "设备码登录" : "重新获取设备码")
+            }
+            HStack {
+                TextField("手动粘贴 token（兜底）", text: $manualTraktToken)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("保存") {
+                    guard !manualTraktToken.isEmpty else { return }
+                    appSettings.traktAccessToken = manualTraktToken
+                    manualTraktToken = ""
+                    traktDeviceCode = nil
+                    traktMessage = "Trakt 已登录"
+                }
+                .disabled(manualTraktToken.isEmpty)
+            }
+            if !appSettings.traktAccessToken.isEmpty {
+                Button {
+                    appSettings.traktAccessToken = ""
+                    traktDeviceCode = nil
+                    traktMessage = "Trakt 退出登录成功"
+                } label: {
+                    Text("退出登录")
+                }
+            }
+            Toggle("Trakt 追剧日历", isOn: $appSettings.traktCalendarEnabled)
+            if let traktMessage {
+                Text(traktMessage).font(.footnote).foregroundStyle(.secondary)
+            }
+        } footer: {
+            Text("设备码激活：显示设备码 → 验证页输入 → 自动取回 token；与聚合历史互斥语义见「与 Trakt 追剧日历互斥」。")
+        }
+    }
+
+    /// 设备码激活流：/oauth/device/code → 轮询 /oauth/device/token（最长 ~2 分钟）。
+    private func startTraktLogin() async {
+        traktMessage = nil
+        do {
+            let client = TraktClient()
+            let code = try await client.requestDeviceCode()
+            traktDeviceCode = code
+            for _ in 0..<40 {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if let token = try? await client.pollDeviceToken(deviceCode: code.deviceCode),
+                   !token.isEmpty {
+                    appSettings.traktAccessToken = token
+                    traktDeviceCode = nil
+                    traktMessage = "Trakt 登录成功"
+                    return
+                }
+            }
+            traktMessage = "设备码已过期，请重新获取（或手动粘贴 token）"
+        } catch {
+            traktMessage = error.localizedDescription
         }
     }
 

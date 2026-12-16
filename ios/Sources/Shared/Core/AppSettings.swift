@@ -58,6 +58,16 @@ final class AppSettings: ObservableObject {
         static let ratingBadgeEnabled = "afusekt.settings.ratingBadgeEnabled"
         static let preferArtwork = "afusekt.settings.preferArtwork"
         static let ignoredCertificateHosts = "afusekt.settings.ignoredCertificateHosts"
+        // Phase C —— 在线字幕 / TMDB / Trakt
+        static let onlineSubtitleEnabled = "afusekt.settings.onlineSubtitleEnabled"
+        static let assrtToken = "afusekt.settings.assrtToken"
+        static let openSubtitlesApiKey = "afusekt.settings.openSubtitlesApiKey"
+        static let shooterToken = "afusekt.settings.shooterToken"
+        static let tmdbApiKey = "afusekt.settings.tmdbApiKey"
+        static let useTmdbHome = "afusekt.settings.useTmdbHome"
+        static let homeCarouselSource = "afusekt.settings.homeCarouselSource"
+        static let traktAccessToken = "afusekt.settings.traktAccessToken"
+        static let traktCalendarEnabled = "afusekt.settings.traktCalendarEnabled"
     }
 
     /// 片头片尾跳过（PRO 功能之一，默认开）。
@@ -184,6 +194,58 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(ignoredCertificateHosts, forKey: Keys.ignoredCertificateHosts) }
     }
 
+    // MARK: 在线字幕（Phase C C3）
+
+    /// 在线字幕总开关（详情页 / 播放器「在线字幕」入口用）。
+    @Published var onlineSubtitleEnabled: Bool {
+        didSet { defaults.set(onlineSubtitleEnabled, forKey: Keys.onlineSubtitleEnabled) }
+    }
+
+    /// assrt.net token（免 key 可用；配置后走完整搜索/下载，strings.xml: assrt_attribution）。
+    @Published var assrtToken: String {
+        didSet { defaults.set(assrtToken, forKey: Keys.assrtToken) }
+    }
+
+    /// OpenSubtitles API key（strings.xml: online_subtitle_login_required 语义）。
+    @Published var openSubtitlesApiKey: String {
+        didSet { defaults.set(openSubtitlesApiKey, forKey: Keys.openSubtitlesApiKey) }
+    }
+
+    /// 射手网 API 密钥（strings.xml: assrt_token_error「射手网 API 密钥无效」）。
+    @Published var shooterToken: String {
+        didSet { defaults.set(shooterToken, forKey: Keys.shooterToken) }
+    }
+
+    // MARK: TMDB（Phase C C4）
+
+    /// TMDB API key（v3 key 或 read token）。
+    @Published var tmdbApiKey: String {
+        didSet { defaults.set(tmdbApiKey, forKey: Keys.tmdbApiKey) }
+    }
+
+    /// TMDB 首页开关（strings.xml: use_tmdb_home_tip「开启后首页将展示 TMDB 热门内容」）。
+    @Published var useTmdbHome: Bool {
+        didSet { defaults.set(useTmdbHome, forKey: Keys.useTmdbHome) }
+    }
+
+    /// 首页轮播数据源（媒体库 / TMDB；「选择后次日生效」简化为即时）。
+    @Published var homeCarouselSource: HomeCarouselSource {
+        didSet { defaults.set(homeCarouselSource.rawValue, forKey: Keys.homeCarouselSource) }
+    }
+
+    // MARK: Trakt（Phase C C5）
+
+    /// Trakt access token（设备码激活后写入；空 = 未登录）。
+    @Published var traktAccessToken: String {
+        didSet { defaults.set(traktAccessToken, forKey: Keys.traktAccessToken) }
+    }
+
+    /// Trakt 追剧日历（与聚合历史互斥语义，strings.xml:
+    /// aggregate_history_navigation_tip「与 Trakt 追剧日历互斥」；默认开）。
+    @Published var traktCalendarEnabled: Bool {
+        didSet { defaults.set(traktCalendarEnabled, forKey: Keys.traktCalendarEnabled) }
+    }
+
     init(defaults: UserDefaults? = nil) {
         let suite = defaults ?? UserDefaults(suiteName: EmbyLANWriteBridge.appGroupID) ?? .standard
         self.defaults = suite
@@ -225,6 +287,21 @@ final class AppSettings: ObservableObject {
         self.ratingBadgeEnabled = Self.bool(Keys.ratingBadgeEnabled, in: suite, fallback: true)
         self.preferArtwork = Self.bool(Keys.preferArtwork, in: suite, fallback: false)
         self.ignoredCertificateHosts = Self.string(Keys.ignoredCertificateHosts, in: suite) ?? ""
+
+        self.onlineSubtitleEnabled = Self.bool(Keys.onlineSubtitleEnabled, in: suite, fallback: true)
+        self.assrtToken = Self.string(Keys.assrtToken, in: suite) ?? ""
+        self.openSubtitlesApiKey = Self.string(Keys.openSubtitlesApiKey, in: suite) ?? ""
+        self.shooterToken = Self.string(Keys.shooterToken, in: suite) ?? ""
+        self.tmdbApiKey = Self.string(Keys.tmdbApiKey, in: suite) ?? ""
+        self.useTmdbHome = Self.bool(Keys.useTmdbHome, in: suite, fallback: false)
+        if let raw = Self.string(Keys.homeCarouselSource, in: suite),
+           let source = HomeCarouselSource(rawValue: raw) {
+            self.homeCarouselSource = source
+        } else {
+            self.homeCarouselSource = .mediaServer
+        }
+        self.traktAccessToken = Self.string(Keys.traktAccessToken, in: suite) ?? ""
+        self.traktCalendarEnabled = Self.bool(Keys.traktCalendarEnabled, in: suite, fallback: true)
     }
 
     // MARK: 读取兼容（App Group 缺键时回读旧版 .standard）
@@ -242,6 +319,26 @@ final class AppSettings: ObservableObject {
 
     private static func string(_ key: String, in suite: UserDefaults) -> String? {
         suite.string(forKey: key) ?? UserDefaults.standard.string(forKey: key)
+    }
+}
+
+// MARK: - 首页轮播数据源（Phase C C4）
+
+/// 轮播数据源类型（strings.xml: popular_banner_type_tip「当选择TMDB为轮播数据源时…」；
+/// 「选择后次日生效」简化为即时生效）。「本地库」与「媒体库」当前共用实现，留枚举位。
+enum HomeCarouselSource: String, CaseIterable, Identifiable, Codable {
+    case mediaServer
+    case tmdb
+    case localLibrary
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .mediaServer: return "媒体库"
+        case .tmdb: return "TMDB"
+        case .localLibrary: return "本地库"
+        }
     }
 }
 

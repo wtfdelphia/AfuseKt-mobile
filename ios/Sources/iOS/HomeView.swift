@@ -6,15 +6,28 @@ import SwiftUI
 ///    相同 ID 去重、最多 30 条（strings.xml: media_server_history_flat_tip）；
 /// ③ 最近添加 —— fetchHomeItems（DateCreated 降序，strings.xml: new_add）。
 /// 加载失败 / 为空有空状态与重试。
+///
+/// Phase C 增量：
+/// - 轮播数据源 = TMDB 时改用 TmdbClient.trending（点击 → Emby 名称匹配，
+///   有则进 Emby 详情，无则展示 TMDB 详情 + 「在 Emby 中查找」）；
+/// - 「内容源」分节（Alist / WebDAV 浏览入口）；
+/// - 「Trakt 追剧日历」分节（登录后按日期分组；与聚合历史互斥语义见设置）。
 struct HomeView: View {
     @EnvironmentObject private var appState: AppState
     @ObservedObject private var watchHistory = WatchHistoryStore.shared
+    @ObservedObject private var settings = AppSettings.shared
+    @ObservedObject private var contentManager = ContentSourceManager.shared
 
     @State private var carouselItems: [EmbyItem] = []
     @State private var resumeItems: [EmbyItem] = []
     @State private var recentItems: [EmbyItem] = []
+    @State private var tmdbItems: [TmdbItem] = []
+    @State private var traktCalendar: [TraktCalendarEpisode] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
+    /// TMDB 卡片点击结果：匹配到 Emby → 进详情；否则弹 TMDB 只读详情。
+    @State private var tmdbNavTarget: EmbyItem?
+    @State private var tmdbUnmatched: TmdbItem?
 
     private var client: EmbyClient? { appState.makeClient() }
 
@@ -50,7 +63,8 @@ struct HomeView: View {
                            retryTitle: "重试") {
                 Task { await reload() }
             }
-        } else if carouselItems.isEmpty, recentItems.isEmpty, continueItems.isEmpty {
+        } else if carouselItems.isEmpty, recentItems.isEmpty, continueItems.isEmpty,
+                  tmdbItems.isEmpty, contentManager.sources.isEmpty, traktCalendar.isEmpty {
             EmptyStateView(title: "暂无内容",
                            message: "确认 Emby 服务器上已有内容后下拉刷新。",
                            systemImage: "film",
@@ -60,7 +74,10 @@ struct HomeView: View {
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    if let client {
+                    // 轮播：TMDB 数据源（useTmdbHome + key）或媒体库 Top 推荐。
+                    if usesTmdbHome, !tmdbItems.isEmpty {
+                        tmdbCarousel
+                    } else if let client {
                         if !carouselItems.isEmpty {
                             carousel(client: client)
                         }
@@ -79,9 +96,68 @@ struct HomeView: View {
                             }
                         }
                     }
+                    contentSourceSection
+                    traktCalendarSection
                 }
                 .padding(.vertical, 16)
             }
+            // TMDB 匹配到 Emby 条目 → 进 Emby 详情（navigationDestination，iOS 16+）。
+            .navigationDestination(item: $tmdbNavTarget) { item in
+                DetailView(item: item)
+            }
+            .sheet(item: $tmdbUnmatched) { item in
+                TmdbUnmatchedSheet(item: item) { matched in
+                    tmdbUnmatched = nil
+                    tmdbNavTarget = matched
+                }
+            }
+        }
+    }
+
+    // MARK: TMDB 轮播（Phase C C4）
+
+    /// 是否走 TMDB 轮播：开关 + 数据源 + key 三者齐备。
+    private var usesTmdbHome: Bool {
+        settings.useTmdbHome
+            && settings.homeCarouselSource == .tmdb
+            && !settings.tmdbApiKey.isEmpty
+    }
+
+    /// TMDB 轮播：横向 Paging 卡片；点击 → search 匹配 Emby（名称 + 年份），
+    /// 命中进 Emby 详情，未命中弹 TMDB 只读详情（「在 Emby 中查找」按钮再搜一次）。
+    private var tmdbCarousel: some View {
+        TabView {
+            ForEach(tmdbItems) { item in
+                Button {
+                    Task { await matchTmdb(item) }
+                } label: {
+                    TmdbCarouselCard(item: item)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .tabViewStyle(.page(indexDisplayMode: .automatic))
+        .indexViewStyle(.page(backgroundDisplayMode: .always))
+        .frame(height: 260)
+        .padding(.horizontal)
+    }
+
+    /// TMDB → Emby 匹配：search(name) 里找同名条目（年份一致优先）。
+    private func matchTmdb(_ item: TmdbItem) async {
+        guard let client else {
+            tmdbUnmatched = item
+            return
+        }
+        let results = (try? await client.fetchSearchResults(term: item.name)) ?? []
+        let targetYear = Int(item.year ?? "")
+        // 匹配策略：同名同年 → 同名 → 第一条结果。
+        let matched = results.first { $0.name == item.name && targetYear != nil && $0.productionYear == targetYear }
+            ?? results.first { $0.name == item.name }
+            ?? results.first
+        if let matched {
+            tmdbNavTarget = matched
+        } else {
+            tmdbUnmatched = item
         }
     }
 
@@ -142,9 +218,22 @@ struct HomeView: View {
     // MARK: 加载
 
     private func reload() async {
-        guard let client else { return }
         isLoading = true
         defer { isLoading = false }
+
+        // TMDB 轮播（Phase C C4）：失败不阻塞整页。
+        if usesTmdbHome {
+            tmdbItems = (try? await TmdbClient(settings: settings).trending()) ?? []
+        }
+        // Trakt 追剧日历（Phase C C5）：登录 + 开关才拉取；失败静默。
+        if settings.traktCalendarEnabled, !settings.traktAccessToken.isEmpty {
+            let client = TraktClient(accessToken: settings.traktAccessToken)
+            traktCalendar = (try? await client.calendar()) ?? []
+        } else {
+            traktCalendar = []
+        }
+
+        guard let client else { return }
         do {
             async let carouselRequest = client.fetchItems(types: ["Movie", "Series"],
                                                           parentID: nil,
@@ -163,6 +252,97 @@ struct HomeView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    // MARK: 内容源分节（Phase C C2）
+
+    /// 「内容源」入口：Alist / WebDAV 目录浏览（点按进 ContentSourceBrowserView）。
+    @ViewBuilder
+    private var contentSourceSection: some View {
+        if !contentManager.sources.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeader(title: "内容源")
+                ForEach(contentManager.sources) { source in
+                    NavigationLink {
+                        ContentSourceBrowserView(source: source)
+                    } label: {
+                        HStack {
+                            Label(source.name, systemImage: "externaldrive.connected.to.line.below")
+                            Spacer()
+                            Text(source.kind.displayName)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color.gray.opacity(0.15)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal)
+        }
+    }
+
+    // MARK: Trakt 追剧日历分节（Phase C C5）
+
+    /// 按日期分组的追剧日历（strings.xml: trakt_calendar_empty「该日期暂无更新」）。
+    @ViewBuilder
+    private var traktCalendarSection: some View {
+        if settings.traktCalendarEnabled, !settings.traktAccessToken.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeader(title: "Trakt 追剧日历")
+                if traktCalendar.isEmpty {
+                    Text("该日期暂无更新")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(groupedTraktCalendar, id: \.date) { group in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(group.date)
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                            ForEach(group.episodes) { episode in
+                                HStack(spacing: 6) {
+                                    Text(episode.showTitle)
+                                    if let season = episode.season, let number = episode.number {
+                                        Text("S\(season)E\(number)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    if !episode.episodeTitle.isEmpty && episode.episodeTitle != "-" {
+                                        Text(episode.episodeTitle)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color.gray.opacity(0.15)))
+                    }
+                }
+            }
+            .padding(.horizontal)
+        }
+    }
+
+    /// 日历按首播日期分组（TraktCalendarEpisode.date 升序组）。
+    private var groupedTraktCalendar: [(date: String, episodes: [TraktCalendarEpisode])] {
+        var groups: [(date: String, episodes: [TraktCalendarEpisode])] = []
+        for episode in traktCalendar {
+            if let last = groups.indices.last, groups[last].date == episode.date {
+                groups[last].episodes.append(episode)
+            } else {
+                groups.append((date: episode.date.isEmpty ? "待定" : episode.date,
+                               episodes: [episode]))
+            }
+        }
+        return groups
     }
 }
 
@@ -200,5 +380,104 @@ private struct HomeCarouselCard: View {
         }
         .frame(height: 240)
         .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+// MARK: - TMDB 卡片与未匹配详情（Phase C C4）
+
+/// TMDB 轮播卡片：海报 + 名称 + 年份 + 评分。
+private struct TmdbCarouselCard: View {
+    let item: TmdbItem
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            CachedPosterImage(url: item.posterURL, cornerRadius: 16)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.name)
+                    .font(.title3.bold())
+                    .lineLimit(1)
+                HStack(spacing: 8) {
+                    if let year = item.year, !year.isEmpty {
+                        Text(year)
+                    }
+                    if let vote = item.voteAverage, vote > 0 {
+                        Text(String(format: "★ %.1f", vote))
+                            .foregroundStyle(.yellow)
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.ultraThinMaterial)
+        }
+        .frame(height: 240)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+/// TMDB 未匹配详情（只读 + 「在 Emby 中查找」）：
+/// Emby 搜不到该条目时展示 TMDB 数据；按钮再搜一次，命中则关闭弹层进 Emby 详情。
+private struct TmdbUnmatchedSheet: View {
+    let item: TmdbItem
+    let onFound: (EmbyItem) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var appState: AppState
+    @State private var isSearching = false
+    @State private var message: String?
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    CachedPosterImage(url: item.posterURL, cornerRadius: 12)
+                        .frame(width: 140, height: 210)
+                    Text(item.name).font(.title2.bold())
+                    Text([item.year, item.mediaType == "tv" ? "电视剧" : "电影"]
+                            .filter { !$0.isEmpty }
+                            .joined(separator: " · "))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    if let overview = item.overview, !overview.isEmpty {
+                        Text(overview)
+                            .font(.body)
+                    }
+                    if let message {
+                        Text(message).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Button {
+                        Task { await searchInEmby() }
+                    } label: {
+                        HStack {
+                            if isSearching { ProgressView() }
+                            Text("在 Emby 中查找")
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .disabled(isSearching)
+                }
+                .padding()
+            }
+            .navigationTitle("TMDB")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func searchInEmby() async {
+        guard let client = appState.makeClient() else { return }
+        isSearching = true
+        defer { isSearching = false }
+        let results = (try? await client.fetchSearchResults(term: item.name)) ?? []
+        if let matched = results.first {
+            onFound(matched)
+        } else {
+            message = "Emby 中未找到「\(item.name)」"
+        }
     }
 }

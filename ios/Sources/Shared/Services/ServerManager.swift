@@ -144,6 +144,105 @@ final class ServerManager: ObservableObject {
         persist()
     }
 
+    // MARK: - 多线路（Phase C C1）
+
+    /// 某台服务器的线路列表（不存在返回空）。
+    func lines(of serverID: UUID) -> [ServerLine] {
+        servers.first { $0.id == serverID }?.lines ?? []
+    }
+
+    /// 添加线路（urlString 重复时忽略）。
+    func addLine(_ line: ServerLine, to serverID: UUID) {
+        guard let index = servers.firstIndex(where: { $0.id == serverID }) else { return }
+        let urlString = line.urlString.trimmingCharacters(in: .whitespaces)
+        guard !urlString.isEmpty else { return }
+        var config = servers[index]
+        guard !config.lines.contains(where: { $0.urlString == urlString }) else { return }
+        var newLine = line
+        newLine.urlString = urlString
+        config.lines.append(newLine)
+        servers[index] = config
+        persist()
+    }
+
+    /// 更新线路（按 id 命中；找不到退化为忽略）。
+    func updateLine(_ line: ServerLine, on serverID: UUID) {
+        guard let index = servers.firstIndex(where: { $0.id == serverID }),
+              let lineIndex = servers[index].lines.firstIndex(where: { $0.id == line.id }) else { return }
+        servers[index].lines[lineIndex] = line
+        persist()
+    }
+
+    /// 删除线路（strings.xml: delete_line_confirm「当前线路被删除后将使用原始线路」——
+    /// 被删线路若正是 currentLineID，一并清回自动解析）。
+    func removeLine(_ line: ServerLine, from serverID: UUID) {
+        guard let index = servers.firstIndex(where: { $0.id == serverID }) else { return }
+        servers[index].lines.removeAll { $0.id == line.id }
+        if servers[index].currentLineID == line.id {
+            servers[index].currentLineID = nil
+        }
+        persist()
+    }
+
+    /// 局域网优先标记（strings.xml: lan_auto_select_desc「优先使用局域网线路，启用后优先于手动选择」
+    /// ——本实现回退链里局域网优先排在主线路之前，语义一致）。
+    func setLANPriority(_ line: ServerLine, on serverID: UUID, enabled: Bool) {
+        guard let index = servers.firstIndex(where: { $0.id == serverID }),
+              let lineIndex = servers[index].lines.firstIndex(where: { $0.id == line.id }) else { return }
+        servers[index].lines[lineIndex].lanPriority = enabled
+        persist()
+    }
+
+    /// 显式设置当前生效线路（nil = 回退自动解析「原始线路」）。
+    func setCurrentLine(_ line: ServerLine?, on serverID: UUID) {
+        guard let index = servers.firstIndex(where: { $0.id == serverID }) else { return }
+        if let line {
+            servers[index].currentLineID = servers[index].lines.contains { $0.id == line.id } ? line.id : nil
+        } else {
+            servers[index].currentLineID = nil
+        }
+        persist()
+    }
+
+    /// 线路导出（JSON Data；配合 fileExporter「导出后可用于快捷配置其他APP」）。
+    func exportLinesJSON(for serverID: UUID) -> Data? {
+        guard let config = servers.first(where: { $0.id == serverID }) else { return nil }
+        let payload = LineExport(serverName: config.name,
+                                 lines: config.lines.map {
+                                     ServerLine.ExportedLine(name: $0.name,
+                                                             urlString: $0.urlString,
+                                                             isBackup: $0.isBackup,
+                                                             lanPriority: $0.lanPriority)
+                                 })
+        return try? JSONEncoder().encode(payload)
+    }
+
+    /// 线路导入（按 urlString 去重；返回新增条数）。
+    @discardableResult
+    func importLinesJSON(_ data: Data, into serverID: UUID) -> Int {
+        guard let payload = try? JSONDecoder().decode(LineExport.self, from: data),
+              let index = servers.firstIndex(where: { $0.id == serverID }) else { return 0 }
+        var added = 0
+        for exported in payload.lines {
+            let urlString = exported.urlString.trimmingCharacters(in: .whitespaces)
+            guard !urlString.isEmpty,
+                  !servers[index].lines.contains(where: { $0.urlString == urlString }) else { continue }
+            servers[index].lines.append(ServerLine(name: exported.name,
+                                                   urlString: urlString,
+                                                   isBackup: exported.isBackup,
+                                                   lanPriority: exported.lanPriority))
+            added += 1
+        }
+        if added > 0 { persist() }
+        return added
+    }
+
+    /// 线路导出文件形态：{serverName, lines: [{name, urlString, isBackup, lanPriority}]}。
+    struct LineExport: Codable {
+        var serverName: String
+        var lines: [ServerLine.ExportedLine]
+    }
+
     // MARK: 内部
 
     private func resolveCurrent() -> EmbyServerConfig? {

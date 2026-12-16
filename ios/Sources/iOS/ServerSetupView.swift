@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// iOS 首启配置页（Phase A §3-2 多服务器版）：
 /// 「服务列表 + 添加（mDNS 发现沿用 LANDiscovery + 手动输入）/ 编辑 / 删除 / 切换当前」。
@@ -77,11 +78,21 @@ struct ServerSetupView: View {
 
     private func serverRow(_ config: EmbyServerConfig) -> some View {
         HStack {
-            Image(systemName: "network")
+            Image(systemName: config.kind == .jellyfin ? "j" : "network")
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text(config.name)
-                    .foregroundStyle(.primary)
+                HStack(spacing: 6) {
+                    Text(config.name)
+                        .foregroundStyle(.primary)
+                    // Jellyfin / Emby 类型徽标（Phase C C2 探测结果）。
+                    if config.kind != .emby {
+                        Text(config.kind.displayName)
+                            .font(.caption2)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.gray.opacity(0.25)))
+                    }
+                }
                 Text("\(config.useHTTPS ? "https" : "http")://\(config.host):\(config.port)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -125,9 +136,26 @@ private struct ServerEditorView: View {
     @State private var password = ""
     @State private var isConnecting = false
     @State private var errorMessage: String?
+    /// 服务类型（Phase C C2；连接成功后按 /System/Info 探测结果修正）。
+    @State private var kind: ServerKind = .emby
+
+    // 多线路（Phase C C1）
+    @State private var showingAddLine = false
+    @State private var newLineName = ""
+    @State private var newLineURL = ""
+    @State private var newLineIsBackup = false
+    @State private var linesMessage: String?
+    @State private var showLineExporter = false
+    @State private var showLineImporter = false
+
+    /// 当前服务器（编辑态）的线路列表。
+    private var serverLines: [ServerLine] {
+        existing.flatMap { manager.lines(of: $0.id) } ?? []
+    }
 
     init(existing: EmbyServerConfig? = nil) {
         self.existing = existing
+        _kind = State(initialValue: existing?.kind ?? .emby)
         _serverName = State(initialValue: existing?.name ?? "我的 Emby")
         _host = State(initialValue: existing?.host ?? "")
         _port = State(initialValue: existing.map { String($0.port) } ?? "8096")
@@ -142,6 +170,7 @@ private struct ServerEditorView: View {
                 manualSection
                 accountSection
                 connectSection
+                linesSection
             }
             .navigationTitle(existing == nil ? "添加服务器" : "编辑服务器")
             .toolbar {
@@ -195,6 +224,15 @@ private struct ServerEditorView: View {
 
     private var manualSection: some View {
         Section("手动输入") {
+            // 服务类型（Phase C C2）：Jellyfin 与 Emby API 基本兼容，仅作徽标与探测记录；
+            // 连接成功后以 /System/Info 的 ProductName 自动修正。Plex 独立 REST 留 Phase D。
+            Picker("类型", selection: $kind) {
+                ForEach([ServerKind.emby, .jellyfin]) { option in
+                    Text(option.displayName).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
             TextField("服务器名称", text: $serverName)
             TextField("主机 / IP", text: $host)
                 .textInputAutocapitalization(.never)
@@ -265,11 +303,17 @@ private struct ServerEditorView: View {
                 config.port = portNumber
                 config.useHTTPS = useHTTPS
                 config.username = username
+                config.kind = kind
                 let client = EmbyClient(config: config)
                 if !username.isEmpty || !password.isEmpty {
                     _ = try await client.authenticate(username: username, password: password)
                 }
                 config = client.config
+                // Jellyfin 探测（Phase C C2）：ProductName 含 jellyfin → 记录 .jellyfin；
+                // API 路径差异处见 EmbyClient 注释（当前基本兼容）。
+                if let info = try? await client.fetchSystemInfo() {
+                    config.kind = info.detectedKind
+                }
 
                 if let existingID {
                     manager.update(config)
@@ -284,5 +328,205 @@ private struct ServerEditorView: View {
                 errorMessage = error.localizedDescription
             }
         }
+    }
+
+    // MARK: 多线路管理（Phase C C1）
+
+    /// 多线路管理分节（仅编辑态）：线路列表（点按 = 设为当前）+ 增删 +
+    /// 局域网优先标记 + 「从服务获取线路」+ 导出/导入。
+    @ViewBuilder
+    private var linesSection: some View {
+        if let existing {
+            Section {
+                if serverLines.isEmpty && !showingAddLine {
+                    Text("还没有附属线路；可手动添加，或向当前服务请求。")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(serverLines) { line in
+                    lineRow(line)
+                }
+                if showingAddLine {
+                    addLineForm
+                }
+                Button {
+                    showingAddLine.toggle()
+                } label: {
+                    Label(showingAddLine ? "收起" : "添加线路", systemImage: "plus.circle")
+                               }
+                Button {
+                    Task { await fetchLinesFromService() }
+                } label: {
+                    Label("从服务获取线路", systemImage: "arrow.triangle.2.circlepath")
+                }
+                #if os(iOS)
+                HStack {
+                    Button {
+                        showLineExporter = true
+                    } label: {
+                        Label("导出线路", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(serverLines.isEmpty)
+                    Button {
+                        showLineImporter = true
+                    } label: {
+                        Label("导入线路", systemImage: "square.and.arrow.down")
+                    }
+                }
+                #endif
+                if let linesMessage {
+                    Text(linesMessage).font(.footnote).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("多线路管理")
+            } footer: {
+                Text("生效顺序：当前线路 → 局域网优先 → 主线路 → 备用线路 → 原始线路；导出后可用于快捷配置其他APP。")
+            }
+            #if os(iOS)
+            .fileExporter(isPresented: $showLineExporter,
+                          document: LineJSONDocument(data: manager.exportLinesJSON(for: existing.id) ?? Data()),
+                          contentType: .json,
+                          defaultFilename: "\(existing.name)-线路.json") { _ in }
+            .fileImporter(isPresented: $showLineImporter,
+                          allowedContentTypes: [.json]) { result in
+                if let url = try? result.get(),
+                   url.startAccessingSecurityScopedResource() {
+                    defer { url.stopAccessingSecurityScopedResource() }
+                    if let data = try? Data(contentsOf: url) {
+                        let added = manager.importLinesJSON(data, into: existing.id)
+                        linesMessage = added > 0 ? "已导入 \(added) 条线路" : "没有新线路可导入"
+                    }
+                }
+            }
+            #endif
+        }
+    }
+
+    /// 线路行：点按设为当前；星标切换局域网优先；侧滑删除。
+    private func lineRow(_ line: ServerLine) -> some View {
+        Button {
+            guard let existing else { return }
+            manager.setCurrentLine(line, on: existing.id)
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(line.name.isEmpty ? "线路" : line.name)
+                            .foregroundStyle(.primary)
+                        if line.isBackup {
+                            Text("备用")
+                                .font(.caption2)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Color.orange.opacity(0.25)))
+                        }
+                        if line.lanPriority {
+                            Text("局域网优先")
+                                .font(.caption2)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Color.green.opacity(0.25)))
+                        }
+                    }
+                    Text(line.urlString)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if existing?.currentLineID == line.id {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.blue)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+                guard let existing else { return }
+                manager.removeLine(line, from: existing.id)
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+            Button {
+                guard let existing else { return }
+                manager.setLANPriority(line, on: existing.id, enabled: !line.lanPriority)
+            } label: {
+                Label(line.lanPriority ? "取消局域网" : "局域网优先", systemImage: "wifi")
+            }
+            .tint(.green)
+        }
+    }
+
+    /// 添加线路表单（线路名称可为空——strings.xml: line_name_optional）。
+    private var addLineForm: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("线路名称（可为空）", text: $newLineName)
+            TextField("线路地址（http(s)://…）", text: $newLineURL)
+                .textInputAutocapitalization(.never)
+                .keyboardType(.URL)
+                .autocorrectionDisabled()
+            Toggle("备用线路", isOn: $newLineIsBackup)
+            Button {
+                guard let existing else { return }
+                let trimmed = newLineURL.trimmingCharacters(in: .whitespaces)
+                guard trimmed.hasPrefix("http") else {
+                    linesMessage = "线路地址需以 http(s):// 开头"
+                    return
+                }
+                manager.addLine(ServerLine(name: newLineName,
+                                           urlString: trimmed,
+                                           isBackup: newLineIsBackup),
+                                to: existing.id)
+                newLineName = ""
+                newLineURL = ""
+                newLineIsBackup = false
+                showingAddLine = false
+                linesMessage = nil
+            } label: {
+                Text("保存线路").frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    /// 向当前服务请求可用线路（SystemInfo.LocalAddresses；
+    /// 拿不到 → 「服务未返回可用线路，请手动添加」，strings.xml: server_lines_empty）。
+    private func fetchLinesFromService() async {
+        guard let existing, let client = appState.makeClient() else { return }
+        do {
+            let candidates = try await client.fetchLineCandidates()
+            guard !candidates.isEmpty else {
+                linesMessage = "服务未返回可用线路，请手动添加"
+                return
+            }
+            for candidate in candidates {
+                let host = URL(string: candidate)?.host ?? candidate
+                manager.addLine(ServerLine(name: "线路 \(host)", urlString: candidate),
+                                to: existing.id)
+            }
+            linesMessage = "已获取 \(candidates.count) 条候选线路"
+        } catch {
+            linesMessage = "服务未返回可用线路，请手动添加"
+        }
+    }
+}
+
+// MARK: - 线路导出文档（fileExporter 用）
+
+/// 线路 JSON 导出文档：「导出后可用于快捷配置其他APP」（strings.xml: config_export_tip）。
+struct LineJSONDocument: FileDocument {
+    var data: Data
+
+    init(data: Data) {
+        self.data = data
+    }
+
+    static var readableContentTypes: [UTType] { [.json] }
+
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }

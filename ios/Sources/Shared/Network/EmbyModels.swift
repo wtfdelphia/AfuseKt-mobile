@@ -15,6 +15,13 @@ struct EmbyServerConfig: Codable, Identifiable, Equatable {
     var accessToken: String = ""
     var userID: String
     var userName: String
+    /// 服务类型（Phase C C2）：Emby / Jellyfin 探测结果与类型徽标；
+    /// API 基本兼容，路径差异见 EmbyClient 注释。
+    var kind: ServerKind = .emby
+    /// 多线路（Phase C C1）：挂在服务器条目下的附属线路列表。
+    var lines: [ServerLine] = []
+    /// 当前显式选择的线路（nil = 按回退链自动解析：局域网优先 → 主线路 → 备用线路 → 原始地址）。
+    var currentLineID: UUID?
 
     init(id: UUID = UUID(),
          name: String,
@@ -24,7 +31,10 @@ struct EmbyServerConfig: Codable, Identifiable, Equatable {
          username: String = "",
          accessToken: String = "",
          userID: String = "",
-         userName: String = "") {
+         userName: String = "",
+         kind: ServerKind = .emby,
+         lines: [ServerLine] = [],
+         currentLineID: UUID? = nil) {
         self.id = id
         self.name = name
         self.host = host
@@ -34,12 +44,48 @@ struct EmbyServerConfig: Codable, Identifiable, Equatable {
         self.accessToken = accessToken
         self.userID = userID
         self.userName = userName
+        self.kind = kind
+        self.lines = lines
+        self.currentLineID = currentLineID
     }
 
     /// 自定义 CodingKeys：排除 accessToken（Keychain 化，审核返工 #3）。
     /// 旧 JSON 里的 accessToken 字段解码时被忽略，由 ServerManager 一次性迁移入 Keychain。
+    /// lines / currentLineID / kind 为 Phase C 新字段：手写 Codable，
+    /// 旧 JSON 缺键时回退默认值（空线路列表 / emby），列表解码不整体失败。
     private enum CodingKeys: String, CodingKey {
         case id, name, host, port, useHTTPS, username, userID, userName
+        case kind, lines, currentLineID
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        host = try container.decode(String.self, forKey: .host)
+        port = try container.decode(Int.self, forKey: .port)
+        useHTTPS = try container.decodeIfPresent(Bool.self, forKey: .useHTTPS) ?? false
+        username = try container.decodeIfPresent(String.self, forKey: .username) ?? ""
+        userID = try container.decodeIfPresent(String.self, forKey: .userID) ?? ""
+        userName = try container.decodeIfPresent(String.self, forKey: .userName) ?? ""
+        kind = try container.decodeIfPresent(ServerKind.self, forKey: .kind) ?? .emby
+        lines = try container.decodeIfPresent([ServerLine].self, forKey: .lines) ?? []
+        currentLineID = try container.decodeIfPresent(UUID.self, forKey: .currentLineID)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(host, forKey: .host)
+        try container.encode(port, forKey: .port)
+        try container.encode(useHTTPS, forKey: .useHTTPS)
+        try container.encode(username, forKey: .username)
+        try container.encode(userID, forKey: .userID)
+        try container.encode(userName, forKey: .userName)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(lines, forKey: .lines)
+        try container.encodeIfPresent(currentLineID, forKey: .currentLineID)
     }
 
     var baseURL: URL {
@@ -50,8 +96,101 @@ struct EmbyServerConfig: Codable, Identifiable, Equatable {
         return components.url ?? URL(string: "http://localhost:8096")!
     }
 
+    // MARK: 多线路（Phase C C1）
+
+    /// 当前显式选择的线路（currentLineID 命中时）。
+    var selectedLine: ServerLine? {
+        guard let currentLineID else { return nil }
+        return lines.first { $0.id == currentLineID }
+    }
+
+    /// 生效线路解析（回退链）：显式选择 → 局域网优先线路 → 主线路（非备用）→ 第一条备用线路 → nil（原始地址）。
+    var activeLine: ServerLine? {
+        if let selected = selectedLine { return selected }
+        if let lan = lines.first(where: { $0.lanPriority && Self.isLANAddress($0.host) }) { return lan }
+        if let primary = lines.first(where: { !$0.isBackup }) { return primary }
+        return lines.first
+    }
+
+    /// 生效 baseURL：EmbyClient 的 REST / 播放地址 / 图片地址统一走这里。
+    var effectiveBaseURL: URL {
+        activeLine?.url ?? baseURL
+    }
+
+    /// 局域网地址判断（线路「优先使用局域网线路」用；strings.xml: lan_auto_select_desc）。
+    static func isLANAddress(_ host: String) -> Bool {
+        if host == "localhost" || host.hasPrefix("192.168.") || host.hasPrefix("10.") {
+            return true
+        }
+        if host.hasPrefix("172.") {
+            // 172.16.0.0/12：172.16 – 172.31。
+            let parts = host.split(separator: ".")
+            if parts.count >= 2, let second = Int(parts[1]), (16...31).contains(second) {
+                return true
+            }
+        }
+        return false
+    }
+
     /// 是否具备可访问凭据（token 或 userID 任一）。
     var hasCredentials: Bool { !accessToken.isEmpty || !userID.isEmpty }
+}
+
+// MARK: - 服务类型与线路（Phase C）
+
+/// 媒体服务类型（C2）：Emby 与 Jellyfin API 基本兼容（路径差异处见 EmbyClient 注释）；
+/// Plex 为 stretch 预留（独立 REST，Phase D 接入）。
+enum ServerKind: String, Codable, CaseIterable, Identifiable {
+    case emby
+    case jellyfin
+    case plex
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .emby: return "Emby"
+        case .jellyfin: return "Jellyfin"
+        case .plex: return "Plex"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .emby: return "play.tv"
+        case .jellyfin: return "j"
+        case .plex: return "p"
+        }
+    }
+}
+
+/// 附属线路（C1，strings.xml: multiple_line_manager「多线路管理」/ attached_line_title「备用线路」）：
+/// - url 替换原始 host:port 生效；
+/// - isBackup = 备用线路（主线路全部不可用时回退）；
+/// - lanPriority = 优先使用局域网线路（strings.xml: lan_auto_select_desc）。
+struct ServerLine: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    var name: String
+    var urlString: String
+    var isBackup: Bool = false
+    var lanPriority: Bool = false
+
+    var url: URL {
+        URL(string: urlString.trimmingCharacters(in: .whitespaces)) ?? baseURLFallback
+    }
+
+    private var baseURLFallback: URL { URL(string: "http://localhost")! }
+
+    /// 线路主机（局域网优先判断用）。
+    var host: String { url.host ?? "" }
+
+    /// 导出/导入 JSON 的单条形态（与 strings.xml: config_export_tip「导出后可用于快捷配置其他APP」配套）。
+    struct ExportedLine: Codable {
+        var name: String
+        var urlString: String
+        var isBackup: Bool
+        var lanPriority: Bool
+    }
 }
 
 /// 旧版单份配置快照（含 accessToken）：

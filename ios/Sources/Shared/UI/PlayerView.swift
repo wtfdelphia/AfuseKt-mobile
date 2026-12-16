@@ -26,6 +26,9 @@ struct PlayerView: View {
     let item: EmbyItem
     /// 选集队列（DetailView 选集 UI / TVHomeView 传入）：上一集/下一集 + 片尾自动播放。
     var episodeQueue: [EmbyItem] = []
+    /// 直链播放（Phase C C2 内容源）：非 nil 时忽略 streamingURL，直接播该地址
+    /// （Alist /d、WebDAV、Strm 内容 URL）。
+    var directStreamURL: URL? = nil
 
     @EnvironmentObject private var appState: AppState
     @ObservedObject private var settings = AppSettings.shared
@@ -54,6 +57,8 @@ struct PlayerView: View {
     @State private var sleepDeadline: Date?
     @State private var nextEpisodeHint: EmbyItem?
     @State private var autoNextTriggered = false
+    /// 在线字幕搜索（Phase C C3：SubtitleSearchView 入口）。
+    @State private var showSubtitleSearch = false
 
     // 真实音轨/字幕（AVMediaSelectionGroup）
     @State private var audioOptions: [RealTrackOption] = []
@@ -106,9 +111,10 @@ struct PlayerView: View {
         MediaTrack(id: "en", label: "English"),
     ]
 
-    init(item: EmbyItem, episodeQueue: [EmbyItem] = []) {
+    init(item: EmbyItem, episodeQueue: [EmbyItem] = [], directStreamURL: URL? = nil) {
         self.item = item
         self.episodeQueue = episodeQueue
+        self.directStreamURL = directStreamURL
         _currentEpisode = State(initialValue: item)
     }
 
@@ -144,6 +150,9 @@ struct PlayerView: View {
                 }
             } message: {
                 Text("从 \(formattedTime(resumePosition)) 继续，还是从头播放？")
+            }
+            .sheet(isPresented: $showSubtitleSearch) {
+                SubtitleSearchView(item: currentEpisode)
             }
             .task(id: message) {
                 guard message != nil else { return }
@@ -411,6 +420,13 @@ struct PlayerView: View {
                 }
             }
             #endif
+            Section("在线字幕") {
+                Button {
+                    showSubtitleSearch = true
+                } label: {
+                    Label("在线字幕…", systemImage: "captions.bubble")
+                }
+            }
         } label: {
             Image(systemName: "ellipsis.circle.fill")
                 .font(.title2)
@@ -447,6 +463,11 @@ struct PlayerView: View {
                 downloadCurrent()
             } label: {
                 Label("下载", systemImage: "arrow.down.circle")
+            }
+            Button {
+                showSubtitleSearch = true
+            } label: {
+                Label("在线字幕", systemImage: "captions.bubble")
             }
         }
         .font(.footnote)
@@ -528,8 +549,14 @@ struct PlayerView: View {
 
     /// 起播 / 切集公共路径：建 playerItem、截图输出、播放记录、续播位置、上报开始。
     private func prepare(toPlay target: EmbyItem) {
-        guard let client = appState.makeClient(),
-              let url = client.streamingURL(itemID: target.id) else {
+        // 直链模式（内容源）优先；否则走服务器 streamingURL。
+        let url: URL
+        if let directStreamURL {
+            url = directStreamURL
+        } else if let client = appState.makeClient(),
+                  let resolved = client.streamingURL(itemID: target.id) {
+            url = resolved
+        } else {
             message = "缺少服务器配置"
             return
         }
