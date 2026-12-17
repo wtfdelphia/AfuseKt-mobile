@@ -159,6 +159,8 @@ struct SubtitleSearchView: View {
                     : nil
             }
             results = try await provider.search(query: query.trimmingCharacters(in: .whitespaces))
+            // N3：首选字幕语言加权——匹配语言的结果排前（稳定分区，组内保持原序）。
+            results = Self.prioritizePreferredLanguage(results)
             if results.isEmpty {
                 message = nil
             }
@@ -166,6 +168,15 @@ struct SubtitleSearchView: View {
             errorMessage = error.localizedDescription
             results = []
         }
+    }
+
+    /// N3 结果排序：首选语言命中在前（空偏好 = 原序）。
+    private static func prioritizePreferredLanguage(_ results: [SubtitleResult]) -> [SubtitleResult] {
+        let language = AppSettings.shared.defaultSubtitleLanguage
+        guard !language.isEmpty else { return results }
+        let preferred = results.filter { SubtitleLanguageMatcher.matches($0.language, language: language) }
+        let rest = results.filter { !SubtitleLanguageMatcher.matches($0.language, language: language) }
+        return preferred + rest
     }
 
     private func download(_ result: SubtitleResult) async {

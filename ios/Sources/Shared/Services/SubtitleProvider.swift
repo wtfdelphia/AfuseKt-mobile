@@ -12,6 +12,26 @@ struct SubtitleResult: Identifiable, Equatable {
     var downloadURL: URL?
 }
 
+/// 字幕语言匹配（batch4b-0 N3，宽松匹配：语言代码 / 常见英文名 / 中文名）。
+/// PlayerView 首选字幕选轨与 SubtitleSearchView 结果排序共用，避免两套判定漂移。
+enum SubtitleLanguageMatcher {
+    static func matches(_ label: String, language: String) -> Bool {
+        let lowered = label.lowercased()
+        switch language {
+        case "zh":
+            return lowered.contains("zh") || lowered.contains("chinese") || label.contains("中")
+        case "en":
+            return lowered.contains("english") || label.hasPrefix("English")
+        case "ja":
+            return lowered.contains("japanese") || label.contains("日本語")
+        case "ko":
+            return lowered.contains("korean") || label.contains("한국어") || label.contains("韩语")
+        default:
+            return !language.isEmpty && lowered.contains(language.lowercased())
+        }
+    }
+}
+
 /// 在线字幕提供方协议。
 protocol SubtitleProvider {
     var displayName: String { get }

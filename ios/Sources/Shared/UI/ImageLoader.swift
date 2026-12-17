@@ -143,6 +143,17 @@ struct PosterCell: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
+        // P-d（GAP-ROUND2 §3）：无障碍合并朗读（片名 + 信息行 + 已看状态）。
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Self.accessibilityText(for: item))
+    }
+
+    /// P-d 无障碍文案：片名 + metaLine + 已看状态（VoiceOver / tvOS 朗读）。
+    private static func accessibilityText(for item: EmbyItem) -> String {
+        var text = item.name
+        if !item.metaLine.isEmpty { text += "，\(item.metaLine)" }
+        if item.userData?.played == true { text += "，已观看" }
+        return text
     }
 
     /// 海报 + 角标/进度覆盖层（各组件独立条件，缺省即隐藏）。

@@ -27,6 +27,8 @@ struct TmdbDetail: Equatable {
     var overview: String?
     var year: String?
     var runtimeMinutes: Int?
+    /// 站点平均评分（0–10；batch4b-0 N2 外部评分源之一。vote_average 缺失为 nil）。
+    var rating: Double?
 }
 
 /// TmdbClient：URLSession + async/await 封装 TMDB REST v3。
@@ -124,18 +126,23 @@ final class TmdbClient {
         var releaseDate: String?
         var firstAirDate: String?
         var runtime: Int?
+        /// N2：TMDB 站点评分（vote_average，0 视为无评分）。
+        var voteAverage: Double?
 
         enum CodingKeys: String, CodingKey {
             case name, title, overview, runtime
             case releaseDate = "release_date"
             case firstAirDate = "first_air_date"
+            case voteAverage = "vote_average"
         }
 
         func toDetail() -> TmdbDetail {
-            TmdbDetail(name: name ?? title ?? "",
-                       overview: overview,
-                       year: Self.yearOf(releaseDate ?? firstAirDate),
-                       runtimeMinutes: runtime)
+            let rating = voteAverage ?? 0
+            return TmdbDetail(name: name ?? title ?? "",
+                              overview: overview,
+                              year: Self.yearOf(releaseDate ?? firstAirDate),
+                              runtimeMinutes: runtime,
+                              rating: rating > 0 ? rating : nil)
         }
 
         static func yearOf(_ date: String?) -> String? {

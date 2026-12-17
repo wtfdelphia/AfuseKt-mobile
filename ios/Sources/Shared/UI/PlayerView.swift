@@ -70,6 +70,8 @@ struct PlayerView: View {
     @State private var selectedSubtitleLabel = "关闭"
     @State private var trackOptionsLoaded = false
     @State private var subtitleMemoryApplied = false
+    /// N3 首选字幕语言已应用标志（轨道加载完成后触发一次，防重复）。
+    @State private var preferredSubtitleApplied = false
 
     // 上报
     @State private var lastReportedSeconds: Double = 0
@@ -175,6 +177,8 @@ struct PlayerView: View {
             .background(sizeReader)
             #if os(iOS)
             .gesture(playerGestures)
+            // P-d（GAP-ROUND2 §3）：手势区无障碍提示。
+            .accessibilityHint("双击左右半屏快进快退，长按二倍速快进，双指捏合缩放画面")
             #endif
             .navigationTitle(currentEpisode.name)
             .onAppear { startPlayback() }
@@ -686,6 +690,7 @@ struct PlayerView: View {
         lastReportedSeconds = 0
         trackOptionsLoaded = false
         subtitleMemoryApplied = false
+        preferredSubtitleApplied = false
 
         // 返工 #11：直链带认证头时经 AVURLAsset 选项注入请求头
         //（AVURLAssetHTTPHeaderFieldsKey 双端可用）；否则常规 URL 起播。
@@ -748,10 +753,12 @@ struct PlayerView: View {
         lastReportedSeconds = seconds
     }
 
+    /// 跳过片头（N1：时长走设置 introSeconds，默认 30 秒——与原硬编码一致）。
     private func skipIntro() {
-        player.seek(to: CMTime(seconds: 30, preferredTimescale: 600))
-        message = "已跳过片头（前 30 秒）"
-        lastReportedSeconds = 30
+        let target = max(0, settings.introSeconds)
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+        message = "已跳过片头（前 \(Int(target)) 秒）"
+        lastReportedSeconds = target
     }
 
     private func currentSeconds() -> Double {
@@ -873,6 +880,23 @@ struct PlayerView: View {
         selectSubtitle(option)
     }
 
+    /// N3 首选字幕语言：轨道加载完成后一次性匹配（strings.xml:
+    /// default_subtitle_language_tip「选择语言后会在详情页和播放页优先选择匹配字幕」）。
+    /// 守卫：设置非空 + 该影片无字幕记忆（记忆轨优先）；失败保持现状不提示。
+    private func applyPreferredSubtitleIfNeeded() {
+        let language = settings.defaultSubtitleLanguage
+        guard !preferredSubtitleApplied, !subtitleOptions.isEmpty else { return }
+        preferredSubtitleApplied = true
+        guard !language.isEmpty else { return }
+        // 记忆轨优先：已有该影片/季的保存轨时不覆盖。
+        if settings.subtitleMemoryEnabled {
+            let key = SubtitleMemoryStore.memoryKey(for: currentEpisode)
+            if SubtitleMemoryStore.shared.memory(forKey: key) != nil { return }
+        }
+        guard let match = subtitleOptions.first(where: { SubtitleLanguageMatcher.matches($0.label, language: language) }) else { return }
+        selectSubtitle(match)
+    }
+
     // MARK: 选集队列
 
     private var nextEpisode: EmbyItem? {
@@ -903,6 +927,8 @@ struct PlayerView: View {
         trackOptionsLoaded = true
         refreshTrackOptions()
         applySubtitleMemoryIfNeeded()
+        // N3：语言偏好仅在轨道加载完成后应用一次（记忆轨优先，见方法内守卫）。
+        applyPreferredSubtitleIfNeeded()
     }
 
     private func applyResumeIfNeeded() {
@@ -931,7 +957,9 @@ struct PlayerView: View {
         let duration = currentDuration()
         guard duration > 30 else { return }
         let remaining = duration - currentSeconds()
-        guard remaining <= 15, remaining > 0 else { return }
+        // N1：片尾阈值走设置 outroSeconds（默认 10 秒，下限 5 防 0 值失效）；
+        // 自动跳转复用既有 autoNextEpisode 开关 + 片尾提示条（不新写计时器）。
+        guard remaining <= max(5, settings.outroSeconds), remaining > 0 else { return }
         guard let next = nextEpisode else { return }
         if settings.autoNextEpisode && !autoNextTriggered {
             autoNextTriggered = true

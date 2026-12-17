@@ -160,11 +160,40 @@ final class AppSettings: ObservableObject {
         static let traktRatingSyncEnabled = "afusekt.settings.traktRatingSyncEnabled"
         // batch4 G14 —— 在线弹幕 API
         static let danmakuAPIs = "afusekt.settings.danmakuAPIs"
+        // batch4b-0 —— N1 片头片尾时长 / N2 外部评分 / N3 首选字幕语言
+        static let introSeconds = "afusekt.settings.introSeconds"
+        static let outroSeconds = "afusekt.settings.outroSeconds"
+        static let showExternalRatings = "afusekt.settings.showExternalRatings"
+        static let defaultSubtitleLanguage = "afusekt.settings.defaultSubtitleLanguage"
     }
 
     /// 片头片尾跳过（PRO 功能之一，默认开）。
     @Published var skipIntroEnabled: Bool {
         didSet { defaults.set(skipIntroEnabled, forKey: Keys.skipIntro) }
+    }
+
+    /// 跳过片头时长（秒；GAP-ROUND2 N1。strings.xml: video_start_time「跳过片头时长」，
+    /// 默认 30——与原硬编码一致；0 = 禁用跳转）。
+    @Published var introSeconds: Double {
+        didSet { defaults.set(introSeconds, forKey: Keys.introSeconds) }
+    }
+
+    /// 跳过片尾时长（秒；N1。strings.xml: video_end_time「跳过片尾时长」，默认 10——
+    /// 片尾提示条/自动下一集的剩余阈值，替代原硬编码 15 秒）。
+    @Published var outroSeconds: Double {
+        didSet { defaults.set(outroSeconds, forKey: Keys.outroSeconds) }
+    }
+
+    /// 详情页展示平台评分（N2；strings.xml: detail_show_external_ratings
+    /// 「详情页展示平台评分」。TMDB + Trakt 两源，取不到整行隐藏；默认开）。
+    @Published var showExternalRatings: Bool {
+        didSet { defaults.set(showExternalRatings, forKey: Keys.showExternalRatings) }
+    }
+
+    /// 首选字幕语言（N3；strings.xml: first_sub_lan / default_subtitle_language_tip
+    /// 「选择语言后会在详情页和播放页优先选择匹配字幕」。"" = 自动/沿用现状）。
+    @Published var defaultSubtitleLanguage: String {
+        didSet { defaults.set(defaultSubtitleLanguage, forKey: Keys.defaultSubtitleLanguage) }
     }
 
     /// 服务器发现优先走局域网 mDNS（找不到时手动 IP 兜底）。
@@ -464,6 +493,10 @@ final class AppSettings: ObservableObject {
         self.defaults = suite
 
         self.skipIntroEnabled = Self.bool(Keys.skipIntro, in: suite, fallback: true)
+        self.introSeconds = Self.double(Keys.introSeconds, in: suite, fallback: 30)
+        self.outroSeconds = Self.double(Keys.outroSeconds, in: suite, fallback: 10)
+        self.showExternalRatings = Self.bool(Keys.showExternalRatings, in: suite, fallback: true)
+        self.defaultSubtitleLanguage = Self.string(Keys.defaultSubtitleLanguage, in: suite) ?? ""
         self.preferLANDiscovery = Self.bool(Keys.autoDiscovery, in: suite, fallback: true)
         self.preferHTTPS = Self.bool(Keys.preferHTTPS, in: suite, fallback: false)
 
@@ -606,6 +639,10 @@ final class AppSettings: ObservableObject {
         values[Keys.preferHTTPS] = String(preferHTTPS)
         values[Keys.defaultPlaybackRate] = String(defaultPlaybackRate)
         values[Keys.autoNextEpisode] = String(autoNextEpisode)
+        values[Keys.introSeconds] = String(introSeconds)
+        values[Keys.outroSeconds] = String(outroSeconds)
+        values[Keys.showExternalRatings] = String(showExternalRatings)
+        values[Keys.defaultSubtitleLanguage] = defaultSubtitleLanguage
         values[Keys.promptPlayFromStart] = String(promptPlayFromStart)
         values[Keys.backgroundPlayback] = String(backgroundPlayback)
         values[Keys.screenshotEnabled] = String(screenshotEnabled)
@@ -660,6 +697,10 @@ final class AppSettings: ObservableObject {
         if let v = flag(Keys.preferHTTPS) { preferHTTPS = v }
         if let v = number(Keys.defaultPlaybackRate) { defaultPlaybackRate = v }
         if let v = flag(Keys.autoNextEpisode) { autoNextEpisode = v }
+        if let v = number(Keys.introSeconds) { introSeconds = v }
+        if let v = number(Keys.outroSeconds) { outroSeconds = v }
+        if let v = flag(Keys.showExternalRatings) { showExternalRatings = v }
+        if let v = values[Keys.defaultSubtitleLanguage] { defaultSubtitleLanguage = v }
         if let v = flag(Keys.promptPlayFromStart) { promptPlayFromStart = v }
         if let v = flag(Keys.backgroundPlayback) { backgroundPlayback = v }
         if let v = flag(Keys.screenshotEnabled) { screenshotEnabled = v }

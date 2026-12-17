@@ -107,9 +107,18 @@ struct SearchView: View {
         .listStyle(.plain)
     }
 
-    /// 空态：有历史 → 历史列表（可清除）；无历史 → 引导空态。
+    /// 空态：搜索无结果 → 「什么都没找到」；有历史 → 历史列表（可清除）；
+    /// 无历史 → 引导空态。（P-b：strings.xml results_empty「什么都没找到」。）
     private var historyOrEmptyState: some View {
         List {
+            if !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+                Section {
+                    EmptyStateView(title: "什么都没找到",
+                                   message: "换个关键词试试，或在上方历史中重搜。",
+                                   systemImage: "magnifyingglass")
+                        .listRowSeparator(.hidden)
+                }
+            }
             if history.terms.isEmpty {
                 Section {
                     EmptyStateView(title: "搜索",

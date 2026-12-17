@@ -75,11 +75,8 @@ struct HomeView: View {
     @ViewBuilder
     private var content: some View {
         if isLoading && carouselItems.isEmpty && recentItems.isEmpty {
-            VStack(spacing: 12) {
-                ProgressView()
-                Text("正在加载首页…").foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // P-c（GAP-ROUND2 §3）：骨架屏占位替代裸 ProgressView。
+            HomeSkeletonView()
         } else if let errorMessage, carouselItems.isEmpty, recentItems.isEmpty {
             EmptyStateView(title: "加载失败",
                            message: errorMessage,
@@ -604,5 +601,38 @@ private struct TmdbUnmatchedSheet: View {
         } else {
             message = "Emby 中未找到「\(item.name)」"
         }
+    }
+}
+
+// MARK: - 骨架屏（batch4b-0 P-c）
+
+/// P-c 骨架屏（GAP-ROUND2 §3）：静态灰色占位（轮播区 + 两行海报），
+/// 不引入 shimmer/新框架（零依赖约束）；加载完成后被真实分节替换。
+private struct HomeSkeletonView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(Color.gray.opacity(0.18))
+                    .frame(height: 190)
+                ForEach(0..<2, id: \.self) { _ in
+                    VStack(alignment: .leading, spacing: 10) {
+                        RoundedRectangle(cornerRadius: 4)
+                            .fill(Color.gray.opacity(0.18))
+                            .frame(width: 120, height: 14)
+                        HStack(spacing: 14) {
+                            ForEach(0..<4, id: \.self) { _ in
+                                RoundedRectangle(cornerRadius: 10)
+                                    .fill(Color.gray.opacity(0.14))
+                                    .frame(width: 92, height: 138)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal)
+        }
+        .accessibilityLabel("正在加载首页")
     }
 }

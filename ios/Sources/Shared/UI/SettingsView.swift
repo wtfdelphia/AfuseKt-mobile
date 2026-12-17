@@ -169,6 +169,15 @@ struct SettingsView: View {
                 }
             }
             Toggle("片头片尾跳过", isOn: $appSettings.skipIntroEnabled)
+            // N1（GAP-ROUND2）：跳过时长可配置（strings.xml: start_end_time_title）。
+            if appSettings.skipIntroEnabled {
+                Stepper(value: $appSettings.introSeconds, in: 0...300, step: 5) {
+                    Text("跳过片头时长：\(Int(appSettings.introSeconds)) 秒")
+                }
+                Stepper(value: $appSettings.outroSeconds, in: 0...300, step: 5) {
+                    Text("跳过片尾时长：\(Int(appSettings.outroSeconds)) 秒")
+                }
+            }
             Toggle("自动下一集", isOn: $appSettings.autoNextEpisode)
             Toggle("从头播放提示", isOn: $appSettings.promptPlayFromStart)
             #if os(iOS)
@@ -176,7 +185,7 @@ struct SettingsView: View {
             #endif
             Toggle("播放器截图", isOn: $appSettings.screenshotEnabled)
         } footer: {
-            Text("「从头播放提示」：上次播放接近结尾时询问是否从头播放，关闭后直接续播。第三方播放器模式无播放记录；「原画（直出）」由服务器直出原文件不转码，大文件建议局域网使用。")
+            Text("「从头播放提示」：上次播放接近结尾时询问是否从头播放，关闭后直接续播。片头片尾：打开跳过开关后才可以正常进行片头片尾跳过按钮或者自动跳转；片尾时长同时作为片尾提示条/自动下一集的剩余阈值。第三方播放器模式无播放记录；「原画（直出）」由服务器直出原文件不转码，大文件建议局域网使用。")
         }
     }
 
@@ -493,13 +502,21 @@ struct SettingsView: View {
                 Slider(value: $appSettings.subtitleDelay, in: -10...10, step: 0.5)
             }
             Toggle("字幕记忆", isOn: $appSettings.subtitleMemoryEnabled)
+            // N3（GAP-ROUND2）：首选字幕语言（strings.xml: first_sub_lan）。
+            Picker("首选字幕语言", selection: $appSettings.defaultSubtitleLanguage) {
+                Text("自动").tag("")
+                Text("中文").tag("zh")
+                Text("英语").tag("en")
+                Text("日语").tag("ja")
+                Text("韩语").tag("ko")
+            }
             Picker("默认 ASS 覆盖模式", selection: $appSettings.assOverrideMode) {
                 ForEach(AssOverrideMode.allCases) { mode in
                     Text(mode.displayName).tag(mode)
                 }
             }
         } footer: {
-            Text("开启字幕记忆后，影片或季已保存的大小优先。ASS/SSA 通常使用字幕自带样式；force 可使用所选字体，strip 仅保留文本。")
+            Text("开启字幕记忆后，影片或季已保存的大小优先（记忆轨优先于首选语言）。选择语言后会在播放页优先选择匹配字幕；自动会沿用当前选轨逻辑。ASS/SSA 通常使用字幕自带样式；force 可使用所选字体，strip 仅保留文本。")
         }
     }
 
@@ -748,8 +765,10 @@ struct SettingsView: View {
                     Text(option.displayName).tag(option)
                 }
             }
+            // N2（GAP-ROUND2）：详情页外部平台评分（TMDB + Trakt 两源）。
+            Toggle("详情页展示平台评分", isOn: $appSettings.showExternalRatings)
         } footer: {
-            Text("开启后首页将展示 TMDB 热门内容；轮播数据源即时生效（原语义「选择后次日生效」）。")
+            Text("开启后首页将展示 TMDB 热门内容；轮播数据源即时生效（原语义「选择后次日生效」）。「详情页展示平台评分」在简介下方展示 TMDB 与 Trakt 观众评分（两源皆无评分时整行隐藏）。")
         }
     }
 

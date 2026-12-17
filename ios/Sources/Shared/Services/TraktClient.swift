@@ -333,3 +333,47 @@ extension TraktClient {
         return true
     }
 }
+
+// MARK: - N2 外部评分查询（batch4b-0）
+
+extension TraktClient {
+    /// 查询站点评分（GET /movies/{id} 或 /shows/{id}，`rating` 字段 0–10）。
+    /// - id 优先级：tmdb > imdb（`id_type` 对应传参）；无 id 返回 nil。
+    /// - 未登录降级：Trakt 详情端点接受仅 api-key——Authorization 头缺省即可。
+    /// - 404 / 解析失败返回 nil（调用方隐藏评分行，不抛错）。
+    func fetchRating(contentType: String, ids: TraktItemIDs) async throws -> Double? {
+        var idValue: String
+        var idType: String
+        if let tmdb = ids.tmdb {
+            idValue = String(tmdb)
+            idType = "tmdb"
+        } else if let imdb = ids.imdb, !imdb.isEmpty {
+            idValue = imdb
+            idType = "imdb"
+        } else {
+            return nil
+        }
+        guard var components = URLComponents(string: "\(Self.apiBase)/\(contentType)/\(idValue)") else {
+            return nil
+        }
+        components.queryItems = [URLQueryItem(name: "id_type", value: idType)]
+        guard let url = components.url else { return nil }
+
+        var request = URLRequest(url: url)
+        request.setValue("trakt-v2", forHTTPHeaderField: "trakt-api-version")
+        request.setValue(clientID, forHTTPHeaderField: "trakt-api-key")
+        if !accessToken.isEmpty {
+            request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        struct RatingResponse: Decodable { var rating: Double? }
+        guard let decoded = try? JSONDecoder().decode(RatingResponse.self, from: data) else {
+            return nil
+        }
+        let rating = decoded.rating ?? 0
+        return rating > 0 ? rating : nil
+    }
+}

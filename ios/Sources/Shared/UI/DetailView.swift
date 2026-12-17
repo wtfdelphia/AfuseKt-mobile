@@ -42,6 +42,9 @@ struct DetailView: View {
     @State private var showDeleteConfirm = false
     @State private var showDanmakuImporter = false
 
+    // batch4b-0 N2：外部平台评分（TMDB + Trakt 两源；两者皆无整行隐藏）
+    @State private var tmdbRating: Double?
+    @State private var traktRating: Double?
     // batch4 G16：Trakt 推送 / 评分
     @State private var showTraktRating = false
     // batch4 G18：库级刷新模式面板（文件夹类条目）
@@ -86,6 +89,7 @@ struct DetailView: View {
                     Text(overview)
                         .font(.body)
                 }
+                externalRatingsSection
                 episodeSelectionSection
                 childrenSection
                 chaptersSection
@@ -215,6 +219,27 @@ struct DetailView: View {
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
+        }
+    }
+
+    /// N2 外部平台评分行（strings.xml: detail_show_external_ratings「详情页展示平台
+    /// 评分」。零依赖约束下只做 TMDB + Trakt 两源——IMDb/烂番茄/爆米花无免费无键
+    /// 端点，不为凑四源引爬虫（GAP-ROUND2 §5.1）；两源皆无时整行隐藏。
+    @ViewBuilder
+    private var externalRatingsSection: some View {
+        if appSettings.showExternalRatings, tmdbRating != nil || traktRating != nil {
+            HStack(spacing: 14) {
+                if let tmdbRating {
+                    Label(String(format: "TMDB %.1f", tmdbRating), systemImage: "star.fill")
+                        .foregroundStyle(.yellow)
+                }
+                if let traktRating {
+                    Label(String(format: "Trakt %.1f", traktRating), systemImage: "star.fill")
+                        .foregroundStyle(.orange)
+                }
+            }
+            .font(.caption)
+            .accessibilityElement(children: .combine)
         }
     }
 
@@ -653,6 +678,37 @@ struct DetailView: View {
 
         // 其他版本（G2）：跨服务同名搜索（开关关/单服务器直接隐藏）。
         await loadOtherVersions()
+
+        // N2 外部平台评分（TMDB + Trakt；失败静默隐藏）。
+        await loadExternalRatings()
+    }
+
+    /// N2 外部评分加载：TMDB 走 detail vote_average（需 key + ProviderIds.Tmdb）；
+    /// Trakt 走 /movies|shows/{id}（未登录降级为仅 api-key）。两者皆不可查直接返回。
+    private func loadExternalRatings() async {
+        guard appSettings.showExternalRatings else { return }
+        let item = displayedItem
+        let settings = AppSettings.shared
+        let tmdbID = item.providerIds?.tmdb.flatMap(Int.init)
+        let hasTmdbSource = !settings.tmdbApiKey.isEmpty && tmdbID != nil
+        let hasTraktSource = !settings.traktAccessToken.isEmpty
+            || item.providerIds?.tmdb != nil
+            || item.providerIds?.imdb != nil
+        guard hasTmdbSource || hasTraktSource else { return }
+
+        if hasTmdbSource, let id = tmdbID {
+            let mediaType = (item.type == "Series" || item.type == "Episode") ? "tv" : "movie"
+            let client = TmdbClient(apiKey: settings.tmdbApiKey)
+            tmdbRating = try? await client.detail(id: id, mediaType: mediaType).rating
+        }
+        if hasTraktSource {
+            let trakt = TraktClient(accessToken: settings.traktAccessToken)
+            let ids = await resolveTraktIDs()
+            if !ids.isEmpty {
+                let contentType = (item.type == "Episode" || item.type == "Series") ? "shows" : "movies"
+                traktRating = try? await trakt.fetchRating(contentType: contentType, ids: ids)
+            }
+        }
     }
 
     private func loadSeasonEpisodes(_ seasonID: String?) async {
@@ -864,6 +920,12 @@ struct DetailView: View {
                     ? "已发送到 TV"
                     : "已写入播放列表「来自 iPhone」（发送失败。请确认手机和 TV 在同一局域网）")
                 : "发送失败。请确认手机和 TV 在同一局域网，并重试。"
+            if ok {
+                // P-f：成功触觉反馈（iOS only）。
+                #if os(iOS)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                #endif
+            }
         }
     }
 
@@ -882,6 +944,10 @@ struct DetailView: View {
             busyAction = nil
             actionMessage = ok ? (target ? "已标记已看" : "已标记未看") : "观看状态写入失败"
             if ok {
+                // P-f（GAP-ROUND2 §3）：成功触觉反馈（iOS only）。
+                #if os(iOS)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                #endif
                 // 本地即时更新（服务端 UserData 持久化，杀进程重进仍在）。
                 var userData = detail?.userData ?? EmbyUserData()
                 userData.played = target
