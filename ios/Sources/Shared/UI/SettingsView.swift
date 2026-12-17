@@ -171,12 +171,12 @@ struct SettingsView: View {
             Toggle("片头片尾跳过", isOn: $appSettings.skipIntroEnabled)
             // N1（GAP-ROUND2）：跳过时长可配置（strings.xml: start_end_time_title）。
             if appSettings.skipIntroEnabled {
-                Stepper(value: $appSettings.introSeconds, in: 0...300, step: 5) {
-                    Text("跳过片头时长：\(Int(appSettings.introSeconds)) 秒")
-                }
-                Stepper(value: $appSettings.outroSeconds, in: 0...300, step: 5) {
-                    Text("跳过片尾时长：\(Int(appSettings.outroSeconds)) 秒")
-                }
+                StepperSettingRow(range: 0...300, step: 5,
+                                  title: { "跳过片头时长：\(Int($0)) 秒" },
+                                  value: $appSettings.introSeconds)
+                StepperSettingRow(range: 0...300, step: 5,
+                                  title: { "跳过片尾时长：\(Int($0)) 秒" },
+                                  value: $appSettings.outroSeconds)
             }
             Toggle("自动下一集", isOn: $appSettings.autoNextEpisode)
             Toggle("从头播放提示", isOn: $appSettings.promptPlayFromStart)
@@ -512,14 +512,12 @@ struct SettingsView: View {
 
     private var subtitleSection: some View {
         Section {
-            VStack(alignment: .leading) {
-                Text("默认字幕大小：×\(String(format: "%.1f", appSettings.subtitleSize))")
-                Slider(value: $appSettings.subtitleSize, in: 0.5...3.0, step: 0.1)
-            }
-            VStack(alignment: .leading) {
-                Text(String(format: "默认字幕延迟：%.1f 秒", appSettings.subtitleDelay))
-                Slider(value: $appSettings.subtitleDelay, in: -10...10, step: 0.5)
-            }
+            NumericSettingRow(range: 0.5...3.0, step: 0.1,
+                              title: { "默认字幕大小：×\(String(format: "%.1f", $0))" },
+                              value: $appSettings.subtitleSize)
+            NumericSettingRow(range: -10...10, step: 0.5,
+                              title: { String(format: "默认字幕延迟：%.1f 秒", $0) },
+                              value: $appSettings.subtitleDelay)
             Toggle("字幕记忆", isOn: $appSettings.subtitleMemoryEnabled)
             // N3（GAP-ROUND2）：首选字幕语言（strings.xml: first_sub_lan）。
             Picker("首选字幕语言", selection: $appSettings.defaultSubtitleLanguage) {
@@ -547,18 +545,15 @@ struct SettingsView: View {
         Section {
             Toggle("弹幕总开关", isOn: $appSettings.danmakuEnabled)
             if appSettings.danmakuEnabled {
-                VStack(alignment: .leading) {
-                    Text("弹幕速度：×\(String(format: "%.1f", appSettings.danmakuSpeed))")
-                    Slider(value: $appSettings.danmakuSpeed, in: 0.3...3.0, step: 0.1)
-                }
-                VStack(alignment: .leading) {
-                    Text("弹幕大小：×\(String(format: "%.1f", appSettings.danmakuSize))")
-                    Slider(value: $appSettings.danmakuSize, in: 0.5...2.5, step: 0.1)
-                }
-                VStack(alignment: .leading) {
-                    Text("弹幕透明度：\(Int(appSettings.danmakuOpacity * 100))%")
-                    Slider(value: $appSettings.danmakuOpacity, in: 0.2...1.0, step: 0.05)
-                }
+                NumericSettingRow(range: 0.3...3.0, step: 0.1,
+                                  title: { "弹幕速度：×\(String(format: "%.1f", $0))" },
+                                  value: $appSettings.danmakuSpeed)
+                NumericSettingRow(range: 0.5...2.5, step: 0.1,
+                                  title: { "弹幕大小：×\(String(format: "%.1f", $0))" },
+                                  value: $appSettings.danmakuSize)
+                NumericSettingRow(range: 0.2...1.0, step: 0.05,
+                                  title: { "弹幕透明度：\(Int($0 * 100))%" },
+                                  value: $appSettings.danmakuOpacity)
                 Toggle("顶部弹幕", isOn: $appSettings.danmakuShowTop)
                 TextField("屏蔽词（逗号分隔）", text: $appSettings.danmakuBlockWords)
                     #if os(iOS)
@@ -940,4 +935,64 @@ struct SettingsView: View {
 
 private extension URL {
     var hostString: String { host ?? "-" }
+}
+
+// MARK: 数值设置行（双端控件）
+
+/// 数值调整行：iOS 用 Slider + 标签；tvOS 上 Slider/Stepper 均不可用
+/// → 退化为 Menu 离散档位（聚焦遥控可选）。档位 = range 按 step 均分。
+private struct NumericSettingRow: View {
+    let range: ClosedRange<Double>
+    let step: Double
+    let title: (Double) -> String
+    @Binding var value: Double
+
+    private var choices: [Double] {
+        let count = Int(((range.upperBound - range.lowerBound) / step).rounded())
+        return (0...count).map {
+            min(max(range.lowerBound + Double($0) * step, range.lowerBound), range.upperBound)
+        }
+    }
+
+    var body: some View {
+        #if os(iOS)
+        VStack(alignment: .leading) {
+            Text(title(value))
+            Slider(value: $value, in: range, step: step)
+        }
+        #else
+        Menu(title(value)) {
+            ForEach(choices.indices, id: \.self) { index in
+                Button(title(choices[index])) { value = choices[index] }
+            }
+        }
+        #endif
+    }
+}
+
+/// 时长步进行：iOS 用 Stepper；tvOS 退化为 −/+ 按钮（同 step 步进，聚焦遥控可选）。
+private struct StepperSettingRow: View {
+    let range: ClosedRange<Double>
+    let step: Double
+    let title: (Double) -> String
+    @Binding var value: Double
+
+    var body: some View {
+        #if os(iOS)
+        Stepper(value: $value, in: range, step: step) {
+            Text(title(value))
+        }
+        #else
+        HStack {
+            Text(title(value))
+            Spacer()
+            Button { value = max(range.lowerBound, value - step) } label: {
+                Image(systemName: "minus.circle.fill")
+            }
+            Button { value = min(range.upperBound, value + step) } label: {
+                Image(systemName: "plus.circle.fill")
+            }
+        }
+        #endif
+    }
 }

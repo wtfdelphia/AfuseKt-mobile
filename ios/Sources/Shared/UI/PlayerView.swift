@@ -693,12 +693,13 @@ struct PlayerView: View {
         subtitleMemoryApplied = false
         preferredSubtitleApplied = false
 
-        // 返工 #11：直链带认证头时经 AVURLAsset 选项注入请求头
-        //（AVURLAssetHTTPHeaderFieldsKey 双端可用）；否则常规 URL 起播。
+        // 返工 #11：直链带认证头时经 AVURLAsset 选项注入请求头。
+        // 常量值 == 键名，但 Swift 接口未暴露该常量（Xcode 26 SDK 找不到）
+        // → 用字符串字面量（expo-video/expo-audio 同款写法）。
         let playerItem: AVPlayerItem
         if let directStreamURL, !directStreamHeaders.isEmpty {
             let asset = AVURLAsset(url: directStreamURL,
-                                   options: [AVURLAssetHTTPHeaderFieldsKey: directStreamHeaders])
+                                   options: ["AVURLAssetHTTPHeaderFieldsKey": directStreamHeaders])
             playerItem = AVPlayerItem(asset: asset)
         } else {
             playerItem = AVPlayerItem(url: url)

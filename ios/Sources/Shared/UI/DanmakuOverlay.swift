@@ -181,12 +181,19 @@ struct DanmakuOverlay: View {
             }
             guard x > -textWidth else { continue }
 
+            // Text.shadow 返回 some View，resolve(Text) 不收 → 投影改为
+            // 再 resolve 一份黑色副本、下移 1pt 先画（双 draw 近似 drop shadow）。
             let resolved = context.resolve(
                 Text(comment.text)
                     .font(.system(size: fontSize))
                     .foregroundColor(.white.opacity(opacity))
-                    .shadow(color: .black.opacity(0.6), radius: 1)
             )
+            let shadowed = context.resolve(
+                Text(comment.text)
+                    .font(.system(size: fontSize))
+                    .foregroundColor(.black.opacity(0.6 * opacity))
+            )
+            context.draw(shadowed, at: CGPoint(x: x + textWidth / 2, y: y + rowHeight / 2 + 1), anchor: .center)
             context.draw(resolved, at: CGPoint(x: x + textWidth / 2, y: y + rowHeight / 2), anchor: .center)
         }
     }
