@@ -253,7 +253,9 @@ enum SendToTVService {
 /// - start() 懒启动；send() 在 listener 未就绪时返回 false → 调用方走
 ///   播放列表「来自 iPhone」兜底（strings.xml: tmdb_send_to_tv_failed
 ///   「发送失败。请确认手机和 TV 在同一局域网…」语义）；
-/// - 每个连接只回一份 {items:[…]} JSON 后关闭（tvOS 端一次拉全量）。
+/// - 每个连接只回一份 {items:[…]} JSON 后关闭（tvOS 端一次拉全量）；
+/// - 架构遗留：手机切后台 → listener 挂起 → TV 拉不到。长期改「TV 开
+///   listener、手机主动 POST」，与配对码/HMAC 同设（4c）。
 @MainActor
 final class SendToTVHost: ObservableObject {
     static let shared = SendToTVHost()
@@ -266,6 +268,9 @@ final class SendToTVHost: ObservableObject {
 
     private var listener: NWListener?
     private var queue: [SendPayload] = []
+    /// 单调递增版本号：每次 send/sendControl +1 并写入 TXT。队列满 20 条走
+    /// FIFO 时 pending 数不变，rev 仍变 → TV 端 .metadataChanged 触发重拉。
+    private var rev = 0
 
     func start() {
         guard listener == nil else { return }
@@ -304,6 +309,7 @@ final class SendToTVHost: ObservableObject {
             queue.removeFirst(queue.count - SendToTVService.queueLimit)
         }
         pendingCount = queue.count
+        rev += 1
         updateTXTRecord()
         return true
     }
@@ -315,17 +321,22 @@ final class SendToTVHost: ObservableObject {
     func sendControl(_ payload: TVControlPayload) -> Bool {
         start()
         lastControl = payload
+        // 控制载荷也要主动通知 TV：rev +1 → TXT 变化 → .metadataChanged →
+        // 重拉。（否则「发送栏目到 TV」要等下一次 send 条目才被顺带带到。）
+        rev += 1
+        updateTXTRecord()
         return listener != nil
     }
 
-    /// TXT 记录带 pending 数（tvOS/系统侧可见）。txtRecord 是只读原始字节
+    /// TXT 记录带 rev + pending（tvOS/系统侧可见）。txtRecord 是只读原始字节
     /// （Data?），更新 = 同名同 type 重设 service；Bonjour TXT 编码 =
     /// 1 字节键值段长度 + 段内容。
     private func updateTXTRecord() {
-        let entry = Data("pending=\(queue.count)".utf8)
         var txt = Data()
-        txt.append(UInt8(entry.count))
-        txt.append(entry)
+        for entry in [Data("rev=\(rev)".utf8), Data("pending=\(queue.count)".utf8)] {
+            txt.append(UInt8(entry.count))
+            txt.append(entry)
+        }
         listener?.service = NWListener.Service(name: SendToTVService.bonjourName,
                                                type: SendToTVService.bonjourType,
                                                txtRecord: txt)
@@ -337,8 +348,9 @@ final class SendToTVHost: ObservableObject {
         connection.stateUpdateHandler = { state in
             guard case .ready = state else { return }
             // 请求行不解析：任意 GET 都回全量载荷（简单可靠）。
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, _ in
-                self.respond(connection)
+            // [weak self]：单例本不泄漏，补上免得闭包链吊住实例。
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] _, _, _, _ in
+                self?.respond(connection)
             }
         }
         connection.start(queue: .main)
