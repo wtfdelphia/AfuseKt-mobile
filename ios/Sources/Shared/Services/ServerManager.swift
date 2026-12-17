@@ -45,8 +45,10 @@ final class ServerManager: ObservableObject {
         let store = defaults ?? UserDefaults(suiteName: EmbyLANWriteBridge.appGroupID) ?? .standard
         self.defaults = store
         // 默认参数在 nonisolated 上下文求值（@MainActor 的 .shared 会警告，
-        // Swift 6 模式下是错误）→ nil 默认 + init 体内回退。
-        self.bridge = bridge ?? EmbyLANWriteBridge.shared
+        // Swift 6 模式下是错误）→ nil 默认 + init 体内回退。同名局部 bridge
+        // 遮蔽 Optional 参数，下方收编块的裸 bridge. 引用保持不变。
+        let bridge = bridge ?? EmbyLANWriteBridge.shared
+        self.bridge = bridge
         self.tokens = tokens
 
         // 读取多服务器列表（token 从共享 Keychain 回填）。
