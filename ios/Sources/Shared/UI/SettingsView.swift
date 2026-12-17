@@ -939,20 +939,13 @@ private extension URL {
 
 // MARK: 数值设置行（双端控件）
 
-/// 数值调整行：iOS 用 Slider + 标签；tvOS 上 Slider/Stepper 均不可用
-/// → 退化为 Menu 离散档位（聚焦遥控可选）。档位 = range 按 step 均分。
+/// 数值调整行：iOS 用 Slider + 标签；tvOS 上 Slider/Stepper/Menu（17+）
+/// 均不可用 → 退化为 −/+ 按钮（聚焦遥控可选，同 step 步进）。
 private struct NumericSettingRow: View {
     let range: ClosedRange<Double>
     let step: Double
     let title: (Double) -> String
     @Binding var value: Double
-
-    private var choices: [Double] {
-        let count = Int(((range.upperBound - range.lowerBound) / step).rounded())
-        return (0...count).map {
-            min(max(range.lowerBound + Double($0) * step, range.lowerBound), range.upperBound)
-        }
-    }
 
     var body: some View {
         #if os(iOS)
@@ -961,9 +954,14 @@ private struct NumericSettingRow: View {
             Slider(value: $value, in: range, step: step)
         }
         #else
-        Menu(title(value)) {
-            ForEach(choices.indices, id: \.self) { index in
-                Button(title(choices[index])) { value = choices[index] }
+        HStack {
+            Text(title(value))
+            Spacer()
+            Button { value = max(range.lowerBound, value - step) } label: {
+                Image(systemName: "minus.circle.fill")
+            }
+            Button { value = min(range.upperBound, value + step) } label: {
+                Image(systemName: "plus.circle.fill")
             }
         }
         #endif
