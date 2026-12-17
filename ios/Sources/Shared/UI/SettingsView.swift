@@ -418,6 +418,12 @@ struct SettingsView: View {
     /// 字幕字体 URL 下发（TV 端下载存 App Group）、线路同步（Pro）。
     /// 原版「TV 显示二维码 → 手机扫码输入」简化为手机端直填下发
     /// （NWListener 单通道已够，注释即取舍）。
+
+    /// G10 配对签名通道（6 位配对码 → 共享密钥 → 每载荷 HMAC）——临时门控期
+    /// false：字体/线路入口隐藏（接收端 .font/.lines 已停用，见
+    /// SendToTVReceiver.applyControl 的 TODO(G10-pairing)）；配对上线翻 true。
+    private static let g10PairingReady = false
+
     private var tvSection: some View {
         Section {
             ForEach(TVSectionStore.registry) { section in
@@ -432,28 +438,30 @@ struct SettingsView: View {
             } label: {
                 Text("发送栏目到 TV")
             }
-            TextField("字体名称", text: $tvFontName)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            TextField("字体 URL（ttf / otf）", text: $tvFontURL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-            Button {
-                sendFontToTV()
-            } label: {
-                Text("发送字体到 TV")
-            }
-            .disabled(tvFontName.trimmingCharacters(in: .whitespaces).isEmpty
-                      || tvFontURL.trimmingCharacters(in: .whitespaces).isEmpty)
-            Button {
-                syncLinesToTV()
-            } label: {
-                HStack {
-                    if !entitlements.isPro {
-                        Image(systemName: "lock.fill")
+            if Self.g10PairingReady {
+                TextField("字体名称", text: $tvFontName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("字体 URL（ttf / otf）", text: $tvFontURL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                Button {
+                    sendFontToTV()
+                } label: {
+                    Text("发送字体到 TV")
+                }
+                .disabled(tvFontName.trimmingCharacters(in: .whitespaces).isEmpty
+                          || tvFontURL.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button {
+                    syncLinesToTV()
+                } label: {
+                    HStack {
+                        if !entitlements.isPro {
+                            Image(systemName: "lock.fill")
+                        }
+                        Text("同步线路到 TV")
                     }
-                    Text("同步线路到 TV")
                 }
             }
             if let tvMessage {

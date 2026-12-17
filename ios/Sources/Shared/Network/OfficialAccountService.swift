@@ -115,11 +115,13 @@ final class RemoteOfficialAccountService: OfficialAccountService {
                   !legacy.isEmpty {
             self.token = legacy
             // init 内赋值不触发 didSet——显式写 Keychain 后再删旧键
-            // （否则 token 静默丢失：旧键已删、新键没写）。
-            SecretStore.shared.set(legacy,
-                                   service: SecretStore.Service.officialAccount,
-                                   account: "token")
-            UserDefaults.standard.removeObject(forKey: Self.legacyTokenKey)
+            // （否则 token 静默丢失：旧键已删、新键没写）。写失败则保留旧键，
+            // 下次启动重做迁移。
+            if SecretStore.shared.set(legacy,
+                                      service: SecretStore.Service.officialAccount,
+                                      account: "token") {
+                UserDefaults.standard.removeObject(forKey: Self.legacyTokenKey)
+            }
         } else {
             self.token = nil
         }
