@@ -350,7 +350,10 @@ final class SendToTVHost: ObservableObject {
             // 请求行不解析：任意 GET 都回全量载荷（简单可靠）。
             // [weak self]：单例本不泄漏，补上免得闭包链吊住实例。
             connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] _, _, _, _ in
-                self?.respond(connection)
+                // receive 回调跑在 start(queue: .main) 的主队列上，但编译器证明不了；
+                // Task { @MainActor } 显式跳回主 actor（assumeIsolated 需 iOS 17+，
+                // 部署目标 16——与 listener 两处既有 Task 写法保持一致）。
+                Task { @MainActor in self?.respond(connection) }
             }
         }
         connection.start(queue: .main)

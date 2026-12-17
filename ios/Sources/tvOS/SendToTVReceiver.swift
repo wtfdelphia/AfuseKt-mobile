@@ -56,6 +56,8 @@ final class SendToTVReceiver: ObservableObject {
                         self.resolvers[result.endpoint] = nil
                     case .identical:
                         break  // 结果重播且内容未变——无需重拉
+                    @unknown default:
+                        break  // SDK 未来新增 case 保守忽略（无 default 在 Swift 6 下即错；.identical 之祸同源）
                     }
                 }
             }
