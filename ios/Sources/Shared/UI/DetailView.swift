@@ -899,7 +899,7 @@ struct DetailView: View {
         }
     }
 
-    /// 发送到 TV（G4）：优先 LAN 通道（SendToTVHost NWListener）；
+    /// 发送到 TV（G4 / 4c-0）：优先 LAN 通道（SendToTVHost 发现 TV 后 POST）；
     /// 未就绪走兜底——写 Emby 播放列表「来自 iPhone」；两路都记 WriteBridge。
     private func sendToTV() {
         guard let client = embyClient else { return }

@@ -29,6 +29,9 @@ struct SettingsView: View {
 
     // batch3 G10 —— TV 增强
     @ObservedObject private var tvSectionStore = TVSectionStore.shared
+    /// G10（4c-0）：配对码 + HMAC 共享密钥（TV 节配对 UI 数据源）。
+    @ObservedObject private var pairingStore = PairingStore.shared
+    @State private var pairingCodeInput = ""
     @State private var tvFontName = ""
     @State private var tvFontURL = ""
     @State private var tvMessage: String?
@@ -417,15 +420,40 @@ struct SettingsView: View {
     /// G10：TV 栏目显隐（App Group 同设备直读 + G4 通道跨设备下发）、
     /// 字幕字体 URL 下发（TV 端下载存 App Group）、线路同步（Pro）。
     /// 原版「TV 显示二维码 → 手机扫码输入」简化为手机端直填下发
-    /// （NWListener 单通道已够，注释即取舍）。
+    /// （4c-0 反转后为 TV listener + 手机 POST 单通道，注释即取舍）；
+    /// 配对码自动采用（TV TXT 广播）+ 手动输入兜底（PairingStore）。
 
-    /// G10 配对签名通道（6 位配对码 → 共享密钥 → 每载荷 HMAC）——临时门控期
-    /// false：字体/线路入口隐藏（接收端 .font/.lines 已停用，见
-    /// SendToTVReceiver.applyControl 的 TODO(G10-pairing)）；配对上线翻 true。
-    private static let g10PairingReady = false
+    /// G10 配对签名通道（6 位配对码 → 共享密钥 → 每载荷 HMAC）——4c-0 上线：
+    /// 字体/线路入口恢复（接收端 .font/.lines 已恢复，见 SendToTVReceiver.applyControl）；
+    /// 配对码经 TV listener TXT 自动采用，手动输入为兜底入口。
+    private static let g10PairingReady = true
 
     private var tvSection: some View {
         Section {
+            // G10（4c-0）：配对状态 + 手动输入兜底（同网发现 TV 时自动采用）。
+            if let code = pairingStore.code {
+                HStack {
+                    Label("已配对", systemImage: "checkmark.seal.fill")
+                    Spacer()
+                    Text(code)
+                        .font(.system(.body, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Text("未配对——打开同一局域网的 Afusekt TV 自动配对；或手动输入 TV 首页显示的 6 位配对码。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                TextField("配对码（6 位数字）", text: $pairingCodeInput)
+                    .keyboardType(.numberPad)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button {
+                    adoptPairingCode()
+                } label: {
+                    Text("采用配对码")
+                }
+                .disabled(pairingCodeInput.trimmingCharacters(in: .whitespaces).count != 6)
+            }
             ForEach(TVSectionStore.registry) { section in
                 Toggle(isOn: Binding(
                     get: { tvSectionStore.isVisible(section.key) },
@@ -472,8 +500,20 @@ struct SettingsView: View {
         } header: {
             Text("TV 增强")
         } footer: {
-            Text("栏目经 G4 局域网通道下发，TV 首页即时生效；字体/线路同步暂关——局域网通道暂无认证，防同网误劫持，配对签名通道（6 位码 → 共享密钥 → HMAC）上线后恢复；多端线路同步需要 Pro 会员。")
+            Text("栏目经局域网通道下发，TV 首页即时生效；通道带 6 位配对码 + 共享密钥 HMAC 签名，防同网误劫持；字体文件名与线路均按签名载荷应用（线路仅同服务器 ID 生效）；多端线路同步需要 Pro 会员。")
         }
+    }
+
+    /// G10（4c-0）：手动采用 TV 显示的 6 位配对码（自动发现失败时的兜底）。
+    private func adoptPairingCode() {
+        let input = pairingCodeInput.trimmingCharacters(in: .whitespaces)
+        guard input.count == 6, input.allSatisfy(\.isNumber) else {
+            tvMessage = "配对码为 6 位数字，请核对 TV 首页显示的配对码。"
+            return
+        }
+        pairingStore.adopt(input)
+        pairingCodeInput = ""
+        tvMessage = "已采用配对码 \(input)，后续发送将携带签名。"
     }
 
     private func sendSectionsToTV() {
@@ -507,7 +547,8 @@ struct SettingsView: View {
         }
         let payload = TVControlPayload(kind: .lines,
                                        serverName: config.name,
-                                       lines: config.lines)
+                                       lines: config.lines,
+                                       serverID: config.id.uuidString)
         if SendToTVHost.shared.sendControl(payload) {
             tvMessage = "线路已发送到 TV（\(config.lines.count) 条）"
         } else {

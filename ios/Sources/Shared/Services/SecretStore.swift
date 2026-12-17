@@ -25,6 +25,8 @@ final class SecretStore {
         static let settings = "afusekt.settings.secret"
         /// 官方账号 token（G1；account = "token"）。
         static let officialAccount = "afusekt.official.account"
+        /// G10 配对共享密钥（4c-0；account = "key"，hex 字符串）。
+        static let pairing = "afusekt.pairing"
     }
 
     private let accessGroup: String?

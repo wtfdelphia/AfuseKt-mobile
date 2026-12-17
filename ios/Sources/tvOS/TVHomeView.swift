@@ -22,7 +22,7 @@ struct TVHomeView: View {
 
 private struct TVLibraryScreen: View {
     @ObservedObject private var bridge = EmbyLANWriteBridge.shared
-    /// 发送到 TV 接收端（G4：发现手机 NWListener 后拉取载荷）。
+    /// 发送到 TV 接收端（G4 / 4c-0：TV 开 listener，手机主动 POST 载荷）。
     @ObservedObject private var sendReceiver = SendToTVReceiver.shared
     /// G10：TV 栏目配置（iPhone 端配置，App Group 直读 + 通道下发）。
     @ObservedObject private var sectionStore = TVSectionStore.shared
@@ -32,6 +32,8 @@ private struct TVLibraryScreen: View {
     @ObservedObject private var fontStore = TVFontStore.shared
     /// G15：自定义栏目（iOS 端编辑后经 G4 通道下发 remoteSections；tvOS 只消费）。
     @ObservedObject private var customSections = CustomSectionStore.shared
+    /// G10（4c-0）：配对码（headerRow 展示——手机手动配对的输入来源）。
+    @ObservedObject private var pairing = PairingStore.shared
     @StateObject private var appState = AppState()
 
     @State private var items: [EmbyItem] = []
@@ -131,6 +133,13 @@ private struct TVLibraryScreen: View {
             if let config = bridge.serverConfig {
                 Text("· \(config.name)")
                     .font(.title3)
+                    .foregroundStyle(.secondary)
+            }
+            // G10（4c-0）：配对码指示（手机设置 → TV 增强手动配对的输入来源；
+            // 同网自动采用走 listener TXT，此处为兜底展示）。
+            if let code = pairing.code {
+                Text("· 配对码 \(code)")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
             }
             // G10：字体清单指示（TVFontStore 下载成功后计数）。
