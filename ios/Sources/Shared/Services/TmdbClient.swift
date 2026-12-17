@@ -214,11 +214,14 @@ extension TmdbItem: Decodable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(Int.self, forKey: .id)
         mediaType = try container.decodeIfPresent(String.self, forKey: .mediaType) ?? "movie"
-        name = (try container.decodeIfPresent(String.self, forKey: .name) ?? "")
-            .ifEmpty(as: try container.decodeIfPresent(String.self, forKey: .title) ?? "未知")
+        // ?? 右操作数是非抛出 autoclosure，`?? try` 不编译——分步提出。
+        let nameVal = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        let titleVal = try container.decodeIfPresent(String.self, forKey: .title) ?? "未知"
+        name = nameVal.ifEmpty(as: titleVal)
         overview = try container.decodeIfPresent(String.self, forKey: .overview)
-        let date = try container.decodeIfPresent(String.self, forKey: .releaseDate)
-            ?? try container.decodeIfPresent(String.self, forKey: .firstAirDate)
+        let relDate = try container.decodeIfPresent(String.self, forKey: .releaseDate)
+        let airDate = try container.decodeIfPresent(String.self, forKey: .firstAirDate)
+        let date = relDate ?? airDate
         year = TmdbClient.yearPrefix(date)
         posterPath = try container.decodeIfPresent(String.self, forKey: .posterPath)
         voteAverage = try container.decodeIfPresent(Double.self, forKey: .voteAverage)

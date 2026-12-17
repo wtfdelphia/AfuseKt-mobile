@@ -307,6 +307,8 @@ final class SendToTVHost: ObservableObject {
 
     /// G10：下发控制载荷（栏目 / 字体 / 线路）；返回 listener 是否就绪。
     /// 控制载荷存 lastControl——TV 端下次拉取即应用（幂等）。
+    /// 注：.lines / .font 接收端暂 no-op（安全临时措施，见
+    /// SendToTVReceiver.applyControl 的 TODO——配对 HMAC 签名上线后恢复）。
     func sendControl(_ payload: TVControlPayload) -> Bool {
         start()
         lastControl = payload

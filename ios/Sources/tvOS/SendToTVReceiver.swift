@@ -16,7 +16,11 @@ final class SendToTVReceiver: ObservableObject {
     @Published private(set) var received: [SendPayload] = []
 
     private var browser: NWBrowser?
-    private var lastEndpoint: NWEndpoint?
+    /// G10 修复：browse 发现的 endpoint 是 .service（name/type/domain），
+    /// 不是 .hostPort——先建 NWConnection 等 ready，再从 currentEndpoint
+    /// 解析 host/port 后拉取；按解析出的 host:port 去重（端口变化→重拉）。
+    private var resolver: NWConnection?
+    private var lastFetchedHostPort: String?
 
     func start() {
         guard browser == nil else { return }
@@ -31,19 +35,45 @@ final class SendToTVReceiver: ObservableObject {
             }
         }
         newBrowser.browseResultsChangedHandler = { [weak self] results, _ in
-            guard let self else { return }
-            guard let endpoint = results.first?.endpoint, endpoint != self.lastEndpoint else { return }
-            self.fetchPayload(from: endpoint)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard let result = results.first else { return }
+                self.resolveAndFetch(result)
+            }
         }
         self.browser = newBrowser
         newBrowser.start(queue: .main)
     }
 
+    /// .service endpoint → NWConnection ready → currentEndpoint 解析 host/port → 拉载荷。
+    private func resolveAndFetch(_ result: NWBrowser.Result) {
+        resolver?.cancel()
+        let connection = NWConnection(to: result.endpoint, using: .tcp)
+        resolver = connection
+        connection.stateUpdateHandler = { [weak self] state in
+            Task { @MainActor [weak self] in
+                guard let self, self.resolver === connection else { return }
+                switch state {
+                case .ready:
+                    guard let endpoint = connection.currentEndpoint,
+                          case .hostPort(let host, let port) = endpoint else { return }
+                    let key = "\(host):\(port)"
+                    guard key != self.lastFetchedHostPort else { return }
+                    self.lastFetchedHostPort = key
+                    self.fetchPayload(host: host, port: port)
+                case .failed, .cancelled:
+                    if self.resolver === connection { self.resolver = nil }
+                default:
+                    break
+                }
+            }
+        }
+        connection.start(queue: .main)
+    }
+
     /// 拉取载荷：endpoint.hostPort → http://host:port/payload.json。
-    private func fetchPayload(from endpoint: NWEndpoint) {
-        lastEndpoint = endpoint
-        guard case .hostPort(let host, let port) = endpoint else { return }
-        guard var components = URLComponents() else { return }
+    private func fetchPayload(host: NWEndpoint.Host, port: NWEndpoint.Port) {
+        var components = URLComponents()
         components.scheme = "http"
         components.host = String(describing: host)
         components.port = Int(port.rawValue)
@@ -69,13 +99,17 @@ final class SendToTVReceiver: ObservableObject {
                 TVSectionStore.shared.apply(keys)
             }
         case .font:
-            if let name = control.fontName,
-               let fontURL = control.fontURL,
-               let url = URL(string: fontURL) {
-                TVFontStore.shared.install(name: name, url: url)
-            }
+            // G10 安全（临时）：任意 URL 下载 + 载荷文件名未过滤 ../——
+            // 配对签名通道上线前停用。
+            // TODO(G10-pairing)：6 位配对码 → 共享密钥 → 每载荷 HMAC 签名
+            // 后恢复 TVFontStore.shared.install(name:url:)（文件名先过滤 ../）。
+            break
         case .lines:
-            TVLineSync.apply(lines: control.lines ?? [])
+            // G10 安全（临时）：覆盖 TV 服务器线路，同网任何广播同名
+            // Bonjour 服务的设备都能劫持，且不核对 serverID——停用。
+            // TODO(G10-pairing)：签名通道上线后恢复 TVLineSync.apply，
+            // 且仅 serverID 一致时应用。
+            break
         case .customSections:
             // G15：自定义栏目（含 iOS 预取条目）幂等覆盖；空数组 = 清空隐藏。
             CustomSectionStore.shared.applyRemote(control.customSections ?? [])

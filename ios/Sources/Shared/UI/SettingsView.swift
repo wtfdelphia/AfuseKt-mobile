@@ -454,7 +454,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
         } footer: {
-            Text("栏目/字体/线路经 G4 局域网通道下发，TV 首页即时生效；字体由 TV 端下载存 App Group（字幕字体列表接入点见 TVFontStore 注释）；多端线路同步需要 Pro 会员。")
+            Text("栏目经 G4 局域网通道下发，TV 首页即时生效；字体/线路同步暂关——局域网通道暂无认证，防同网误劫持，配对签名通道（6 位码 → 共享密钥 → HMAC）上线后恢复；多端线路同步需要 Pro 会员。")
         }
     }
 

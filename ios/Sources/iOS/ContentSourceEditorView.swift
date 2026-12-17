@@ -99,6 +99,10 @@ private struct ContentSourceFormView: View {
     @State private var token: String
     @State private var username: String
     @State private var password: String
+    /// G12：115/123 连接测试（API 形态运行时未验证，不能让用户只见空列表）。
+    @State private var testing = false
+    @State private var testMessage: String?
+    @State private var testOK = false
 
     init(existing: ContentSourceConfig? = nil) {
         self.existing = existing
@@ -142,6 +146,33 @@ private struct ContentSourceFormView: View {
                         // G12：123 开放 API token（Bearer；SecretStore 通道）。
                         SecureField("API Token（Bearer）", text: $token)
                     }
+                }
+                if kind == .pan115 || kind == .pan123 {
+                    Section("连接测试") {
+                        Button {
+                            testConnection()
+                        } label: {
+                            HStack {
+                                Text("测试连接")
+                                Spacer()
+                                if testing {
+                                    ProgressView()
+                                } else if testMessage != nil {
+                                    Image(systemName: testOK ? "checkmark.circle" : "xmark.circle")
+                                        .foregroundStyle(testOK ? .green : .secondary)
+                                }
+                            }
+                        }
+                        .disabled(testing)
+                        if let testMessage {
+                            Text(testMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .onChange(of: kind) { _ in testMessage = nil }
+                    .onChange(of: url) { _ in testMessage = nil }
+                    .onChange(of: token) { _ in testMessage = nil }
                 }
                 Section {
                     Button {
@@ -193,6 +224,28 @@ private struct ContentSourceFormView: View {
             manager.update(config)
         }
         dismiss()
+    }
+
+    /// G12：用当前凭据打一次列表端点（115/123 形态运行时未验证，失败降级提示）。
+    private func testConnection() {
+        testing = true
+        testMessage = nil
+        var config = ContentSourceConfig(name: name.isEmpty ? kind.displayName : name,
+                                         kind: kind,
+                                         url: url.trimmingCharacters(in: .whitespaces))
+        config.token = token
+        let provider = manager.provider(for: config)
+        Task {
+            do {
+                let files = try await provider.listChildren(path: "/")
+                testOK = true
+                testMessage = "连接成功：返回 \(files.count) 个条目"
+            } catch {
+                testOK = false
+                testMessage = "连接失败：\(error.localizedDescription)"
+            }
+            testing = false
+        }
     }
 }
 

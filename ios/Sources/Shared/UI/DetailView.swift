@@ -154,10 +154,13 @@ struct DetailView: View {
         } message: {
             Text("需要服务器删除权限；删除后不可恢复。")
         }
+#if os(iOS)
+        // fileImporter 是 iOS-only（tvOS 无文件选择 UI）；TV 端弹幕走在线 API。
         .fileImporter(isPresented: $showDanmakuImporter,
                       allowedContentTypes: [.json, .xml, .plainText]) { result in
             importDanmaku(from: result)
         }
+#endif
         .task { await loadDetail() }
     }
 
@@ -501,12 +504,14 @@ struct DetailView: View {
             }
             .font(.footnote)
 
+            #if os(iOS)
             Button {
                 showDanmakuImporter = true
             } label: {
                 Label("导入弹幕文件", systemImage: "text.bubble")
             }
             .font(.footnote)
+            #endif
 
             // G18 库级刷新（文件夹类条目：剧集/季/合集/目录）。
             if isFolderLike {

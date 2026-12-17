@@ -9,8 +9,11 @@ name: iOS CI
 # 稳定性约定：
 #   - runs-on 三池 [macos-26, macos-15, xcode-27]：前两镜像自带 Xcode 26.3
 #     （显式 xcode-select 固定基线）；xcode-27 镜像只有 27.x，选择步骤
-#     条件回落默认。单标签池晚间常整点抢不到 runner（实测 macos-15 排队
-#     80min+ 不起跑），多池提高命中率；
+#     条件回落默认。实测结论：GitHub 标签数组是 AND 语义——runner 必须
+#     同时具备全部标签，且 xcode-27 不是托管标签；三标签 run 的
+#     runner_name 始终为空（排队 95min 未分配），唯一真正起跑的是
+#     单标签 macos-15（run 49822625729，跑到编译阶段）。多 job 扇出
+#     （每池一 job、先完成者取消其余）成倍消耗 macOS 分钟数，被否；
 #   - XcodeGen / xcbeautify 用固定版本 release 二进制（不走 brew，不触发更新）；
 #   - 稀疏检出（仅 ios + .github），不拖仓库根目录 ~246MB 的 APK；
 #   - concurrency 仅 PR 取消进行中的 run（push 的结果不被下一次 push 顶掉）；
@@ -46,7 +49,7 @@ env:
 jobs:
   build-and-package:
     name: Build + Package（iOS/tvOS）
-    runs-on: [macos-26, macos-15, xcode-27]
+    runs-on: macos-15
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5

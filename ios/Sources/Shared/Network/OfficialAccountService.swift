@@ -27,12 +27,14 @@ struct OfficialAccountDevice: Codable, Equatable, Identifiable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        deviceID = try container.decodeIfPresent(String.self, forKey: .deviceId)
-            ?? try container.decodeIfPresent(String.self, forKey: .deviceIdAlt)
-            ?? try container.decodeIfPresent(String.self, forKey: .deviceIdLower)
-            ?? UUID().uuidString
-        name = try container.decodeIfPresent(String.self, forKey: .name)
-            ?? try container.decodeIfPresent(String.self, forKey: .nameAlt)
+        // ?? 右操作数是非抛出 autoclosure，`?? try` 不编译——分步提出。
+        let devMain = try container.decodeIfPresent(String.self, forKey: .deviceId)
+        let devAlt = try container.decodeIfPresent(String.self, forKey: .deviceIdAlt)
+        let devLower = try container.decodeIfPresent(String.self, forKey: .deviceIdLower)
+        deviceID = devMain ?? devAlt ?? devLower ?? UUID().uuidString
+        let nameMain = try container.decodeIfPresent(String.self, forKey: .name)
+        let nameAlt = try container.decodeIfPresent(String.self, forKey: .nameAlt)
+        name = nameMain ?? nameAlt
     }
 }
 
@@ -104,6 +106,11 @@ final class RemoteOfficialAccountService: OfficialAccountService {
         } else if let legacy = UserDefaults.standard.string(forKey: Self.legacyTokenKey),
                   !legacy.isEmpty {
             self.token = legacy
+            // init 内赋值不触发 didSet——显式写 Keychain 后再删旧键
+            // （否则 token 静默丢失：旧键已删、新键没写）。
+            SecretStore.shared.set(legacy,
+                                   service: SecretStore.Service.officialAccount,
+                                   account: "token")
             UserDefaults.standard.removeObject(forKey: Self.legacyTokenKey)
         } else {
             self.token = nil

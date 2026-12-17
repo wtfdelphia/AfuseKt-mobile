@@ -140,11 +140,9 @@ final class LocalLibraryService: ObservableObject {
     /// 选择目录：security-scoped bookmark 存 App Group（杀进程重进可恢复），
     /// 随即扫描。
     func selectDirectory(_ url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer {
-            if scoped { url.stopAccessingSecurityScopedResource() }
-        }
-        if let data = try? url.bookmarkData(options: .withSecurityScope,
+        // .withSecurityScope 是 macOS-only；iOS 用默认 []——fileImporter
+        // 拿到的 URL 做成普通书签依然带安全范围。
+        if let data = try? url.bookmarkData(options: [],
                                             includingResourceValuesForKeys: nil,
                                             relativeTo: nil) {
             defaults.set(data, forKey: Self.bookmarkKey)
@@ -158,15 +156,12 @@ final class LocalLibraryService: ObservableObject {
     /// 书签恢复 + 扫描（进入本地库首页时调用；已有扫描结果则跳过）。
     func restoreIfNeeded() {
         guard items.isEmpty, !isScanning else { return }
+        var stale = false // bookmarkDataIsStale 是 inout Bool，nil 不合法
         guard let bookmark = defaults.data(forKey: Self.bookmarkKey),
               let url = try? URL(resolvingBookmarkData: bookmark,
-                                 options: .withSecurityScope,
+                                 options: [],
                                  relativeTo: nil,
-                                 bookmarkDataIsStale: nil) else { return }
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer {
-            if scoped { url.stopAccessingSecurityScopedResource() }
-        }
+                                 bookmarkDataIsStale: &stale) else { return }
         Task { await scanAsync(directory: url) }
     }
 
@@ -182,6 +177,12 @@ final class LocalLibraryService: ObservableObject {
     // MARK: 扫描
 
     private func scanAsync(directory: URL) async {
+        // start/stop 必须随扫描任务：旧写法在调用方函数返回时就释放访问权，
+        // 而 Task { scanAsync } 还没开始跑（defer 早于扫描完成）。
+        let scoped = directory.startAccessingSecurityScopedResource()
+        defer {
+            if scoped { directory.stopAccessingSecurityScopedResource() }
+        }
         isScanning = true
         lastErrorMessage = nil
 
