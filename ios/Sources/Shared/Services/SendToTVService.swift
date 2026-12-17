@@ -32,6 +32,9 @@ enum TVControlKind: String, Codable {
     case font
     /// 线路同步（Pro；serverName + lines，TV 端替换当前服务器线路）。
     case lines
+    /// 自定义栏目下发（batch4b G15；customSections——iOS 预取条目随载荷下发，
+    /// tvOS 直接渲染不再取数；可选字段新旧互通）。
+    case customSections
 }
 
 /// TV 控制载荷：经 G4 通道（NWListener + payload.json）下发，
@@ -46,6 +49,9 @@ struct TVControlPayload: Codable {
     /// lines：发送端当前服务器名与线路列表。
     var serverName: String?
     var lines: [ServerLine]?
+    /// customSections：自定义栏目 + 预取条目（batch4b G15；nil / 空数组 →
+    /// tvOS 分节隐藏——新旧 payload 互通由 Codable 可选字段保证）。
+    var customSections: [CustomSectionDTO]? = nil
 }
 
 // MARK: - G10 TV 栏目配置

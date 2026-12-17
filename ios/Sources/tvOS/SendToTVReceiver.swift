@@ -76,6 +76,9 @@ final class SendToTVReceiver: ObservableObject {
             }
         case .lines:
             TVLineSync.apply(lines: control.lines ?? [])
+        case .customSections:
+            // G15：自定义栏目（含 iOS 预取条目）幂等覆盖；空数组 = 清空隐藏。
+            CustomSectionStore.shared.applyRemote(control.customSections ?? [])
         }
     }
 }

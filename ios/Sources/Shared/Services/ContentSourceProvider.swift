@@ -1,12 +1,16 @@
 import Foundation
 
-// MARK: - 内容源（Phase C C2：Alist / WebDAV / Strm）
+// MARK: - 内容源（Phase C C2：Alist / WebDAV / Strm；batch4b G12：115 / 123 网盘）
 
 /// 内容源类型（服务器配置可选类型语义：Emby/Jellyfin 走 EmbyServerConfig.kind，
 /// Alist/WebDAV 走内容源；Strm 为内容源内的文件形态——.strm 文件内容即播放 URL）。
 enum ContentSourceKind: String, Codable, CaseIterable, Identifiable {
     case alist
     case webdav
+    /// batch4b G12：115 网盘（Cookie 登录态 + 开放 API；不做分享链接直读）。
+    case pan115
+    /// batch4b G12：123 网盘（open-api.123pan.com + Bearer token）。
+    case pan123
 
     var id: String { rawValue }
 
@@ -14,6 +18,8 @@ enum ContentSourceKind: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .alist: return "AList"      // strings.xml: alist_text
         case .webdav: return "WebDAV"    // strings.xml: webdav_text
+        case .pan115: return "115网盘"   // strings.xml: drive_115
+        case .pan123: return "123网盘"   // strings.xml: pan_123
         }
     }
 }
@@ -63,8 +69,9 @@ protocol ContentSourceProvider {
     var sourceName: String { get }
     /// 列出目录下子项（path 为 "" 或 "/" 时列根目录）。
     func listChildren(path: String) async throws -> [ContentFile]
-    /// 文件可播放 / 可下载 URL。
-    func fileURL(for file: ContentFile) throws -> URL
+    /// 文件可播放 / 可下载 URL（batch4b G12：改 async——115/123 网盘需
+    /// 现取下载地址 / 签名 URL；Alist/WebDAV 同步实现自动满足 async 要求）。
+    func fileURL(for file: ContentFile) async throws -> URL
     /// 播放 / 取文件所需请求头（返工 #11：WebDAV Basic 认证不再拼进 URL，
     /// PlayerView 经 AVURLAsset HTTPHeaderFields 注入；Alist 私有源同用 Authorization）。
     var playbackHeaders: [String: String] { get }
@@ -504,6 +511,8 @@ final class ContentSourceManager: ObservableObject {
         switch config.kind {
         case .alist: return AlistSourceProvider(config: config)
         case .webdav: return WebDAVSourceProvider(config: config)
+        case .pan115: return Pan115Provider(config: config)
+        case .pan123: return Pan123Provider(config: config)
         }
     }
 

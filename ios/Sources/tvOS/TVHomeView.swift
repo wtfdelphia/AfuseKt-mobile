@@ -30,6 +30,8 @@ private struct TVLibraryScreen: View {
     @ObservedObject private var localLibrary = LocalLibraryService.shared
     /// G10：字幕字体清单（TV 端下载成功后计数展示）。
     @ObservedObject private var fontStore = TVFontStore.shared
+    /// G15：自定义栏目（iOS 端编辑后经 G4 通道下发 remoteSections；tvOS 只消费）。
+    @ObservedObject private var customSections = CustomSectionStore.shared
     @StateObject private var appState = AppState()
 
     @State private var items: [EmbyItem] = []
@@ -52,6 +54,10 @@ private struct TVLibraryScreen: View {
                     // G10：本地库分节（栏目可见且有扫描结果时）。
                     if sectionStore.isVisible("local"), !localLibrary.items.isEmpty {
                         localLibrarySection
+                    }
+                    // G15：自定义栏目（iOS 下发 DTO；nil/空数组整体隐藏——降级守卫）。
+                    if !customSections.remoteSections.isEmpty {
+                        customSectionsHome
                     }
                     if sectionStore.isVisible("library") {
                         libraryGrid
@@ -80,6 +86,26 @@ private struct TVLibraryScreen: View {
                         TVPlayerWrapper(item: item)
                     } label: {
                         TVLocalCell(item: item)
+                    }
+                }
+            }
+        }
+    }
+
+    /// G15 自定义栏目分节：iOS 预取的 DTO 直接渲染（tvOS 不二次取数——
+    /// 无 TmdbClient key 也能显示海报）；单栏目条目为空则隐藏该栏目。
+    /// 条目仅展示不进详情（点击匹配 Emby 的交互留在 iOS 端 HomeView）。
+    private var customSectionsHome: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            ForEach(customSections.remoteSections) { dto in
+                if !dto.items.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        SectionHeader(title: dto.title)
+                        LazyVGrid(columns: columns, spacing: 16) {
+                            ForEach(dto.items) { entry in
+                                TVCustomPosterCell(entry: entry)
+                            }
+                        }
                     }
                 }
             }
@@ -276,6 +302,39 @@ private struct TVPosterCell: View {
                 .fill(Color.gray.opacity(0.25))
                 .frame(width: 150, height: 225)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+    }
+}
+
+// MARK: - G15 自定义栏目单元
+
+/// 自定义栏目单元：AsyncImage 加载下发海报 URL（nil / 失败 → 占位图）。
+private struct TVCustomPosterCell: View {
+    let entry: CustomSectionEntryDTO
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Group {
+                if let urlText = entry.artworkURL, let url = URL(string: urlText) {
+                    AsyncImage(url: url) { image in
+                        image.resizable().aspectRatio(contentMode: .fill)
+                    } placeholder: {
+                        Rectangle().fill(Color.gray.opacity(0.25))
+                    }
+                } else {
+                    Rectangle().fill(Color.gray.opacity(0.25))
+                }
+            }
+            .frame(width: 150, height: 225)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            Text(entry.name)
+                .font(.subheadline)
+                .lineLimit(1)
+            if let year = entry.year, !year.isEmpty {
+                Text(year)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }

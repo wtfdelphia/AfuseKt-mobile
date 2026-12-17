@@ -82,6 +82,45 @@ final class TmdbClient {
         return try Self.decodeResults(data)
     }
 
+    /// 热门电影（batch4b G15 自定义栏目：tmdbPopular）。
+    func popular() async throws -> [TmdbItem] {
+        let data = try await get("/movie/popular")
+        return try Self.decodeResults(data)
+    }
+
+    /// 类型发现（batch4b G15 自定义栏目：tmdbGenre）——param 为类型名或 ID：
+    /// 名称先经 /genre/movie/list（再 /genre/tv/list）查 ID，未命中按 ID 原样用；
+    /// 取 /discover/movie 按热度降序。
+    func genreDiscover(genre: String) async throws -> [TmdbItem] {
+        let trimmed = genre.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { throw EmbyError.badURL }
+        var genreID = trimmed
+        if Int(trimmed) == nil {
+            if let id = try await findGenreID(named: trimmed, listPath: "/genre/movie/list") {
+                genreID = String(id)
+            } else if let id = try await findGenreID(named: trimmed, listPath: "/genre/tv/list") {
+                genreID = String(id)
+            }
+            // 两表都未命中：按原样传（API 可能容忍名称或忽略——失败走错误降级）。
+        }
+        let data = try await get("/discover/movie", extraQuery: [
+            URLQueryItem(name: "with_genres", value: genreID),
+            URLQueryItem(name: "sort_by", value: "popularity.desc"),
+        ])
+        return try Self.decodeResults(data)
+    }
+
+    /// 类型名 → ID（genre list 的 results 数组宽松解析）。
+    private func findGenreID(named name: String, listPath: String) async throws -> Int? {
+        let data = try await get(listPath)
+        struct GenreListResponse: Decodable {
+            struct Genre: Decodable { var id: Int; var name: String }
+            var results: [Genre]?
+        }
+        let response = try JSONDecoder().decode(GenreListResponse.self, from: data)
+        return response.results?.first { $0.name == name }?.id
+    }
+
     /// 关键词搜索（电影 + 电视剧；person 结果过滤）。
     func search(_ query: String) async throws -> [TmdbItem] {
         let data = try await get("/search/multi",

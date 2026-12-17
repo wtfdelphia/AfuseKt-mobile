@@ -194,6 +194,15 @@ struct SettingsView: View {
     /// G8 首页形态与轮播细配（tvOS 首页是 TVHomeView，不消费这些设置）。
     private var homeSection: some View {
         Section("首页") {
+            #if os(iOS)
+            // G15：栏目管理入口（CustomSectionsEditorView 在 iOS 目录；
+            // homeSection 本体双端编译——入口单独守卫）。
+            NavigationLink {
+                CustomSectionsEditorView()
+            } label: {
+                Label("栏目管理", systemImage: "rectangle.stack")
+            }
+            #endif
             Picker("首页形态", selection: $appSettings.homeMode) {
                 ForEach(HomeMode.allCases) { mode in
                     Text(mode.displayName).tag(mode)

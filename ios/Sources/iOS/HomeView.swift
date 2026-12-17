@@ -24,6 +24,8 @@ struct HomeView: View {
     @ObservedObject private var contentManager = ContentSourceManager.shared
     /// G7 本地库（App Group 共享扫描结果；本地库形态数据源）。
     @ObservedObject private var localLibrary = LocalLibraryService.shared
+    /// G15 自定义栏目（App Group；iOS 端编辑，条目在 reload 时预取）。
+    @ObservedObject private var customStore = CustomSectionStore.shared
 
     @State private var carouselItems: [EmbyItem] = []
     @State private var resumeItems: [EmbyItem] = []
@@ -33,6 +35,8 @@ struct HomeView: View {
     @State private var seriesItems: [EmbyItem] = []
     @State private var tmdbItems: [TmdbItem] = []
     @State private var traktCalendar: [TraktCalendarEpisode] = []
+    /// G15 自定义栏目预取数据（空栏目列表 = 不加载不渲染——默认空时现状不变）。
+    @State private var customSectionData: [CustomSectionDTO] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
     /// TMDB 卡片点击结果：匹配到 Emby → 进详情；否则弹 TMDB 只读详情。
@@ -86,6 +90,7 @@ struct HomeView: View {
             }
         } else if carouselItems.isEmpty, recentItems.isEmpty, continueItems.isEmpty,
                   tmdbItems.isEmpty, contentManager.sources.isEmpty, traktCalendar.isEmpty,
+                  customSectionData.isEmpty,
                   movieItems.isEmpty, seriesItems.isEmpty,
                   // 本地库首页自管空态（播放记录），不走整页空状态。
                   settings.homeMode != .localLibrary {
@@ -134,6 +139,7 @@ struct HomeView: View {
                                 }
                             }
                         }
+                        customSectionsHome
                         contentSourceSection
                         traktCalendarSection
                     }
@@ -271,6 +277,12 @@ struct HomeView: View {
         } else {
             traktCalendar = []
         }
+        // G15 自定义栏目：有栏目才预取（TMDB / 内容源；失败静默——分节隐藏）。
+        if !customStore.sections.isEmpty {
+            customSectionData = await CustomSectionResolver.resolve(customStore.sections)
+        } else {
+            customSectionData = []
+        }
 
         guard let client else { return }
 
@@ -368,6 +380,43 @@ struct HomeView: View {
                     }
                 }
                 .padding(.horizontal)
+            }
+        }
+    }
+
+    // MARK: 自定义栏目分节（batch4b G15）
+
+    /// 自定义栏目横排（iOS 端预取数据渲染；单栏目条目为空则隐藏该栏目）。
+    /// 点击 TMDB 条目 → 复用轮播匹配流（matchTmdb：命中进 Emby 详情，
+    /// 未命中弹 TMDB 只读详情）；内容源条目仅展示。
+    private var customSectionsHome: some View {
+        ForEach(customSectionData) { dto in
+            if !dto.items.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionHeader(title: dto.title)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(spacing: 12) {
+                            ForEach(dto.items) { entry in
+                                Button {
+                                    if let tmdbID = entry.tmdbID {
+                                        let item = TmdbItem(id: tmdbID,
+                                                            mediaType: entry.mediaType ?? "movie",
+                                                            name: entry.name,
+                                                            overview: nil,
+                                                            year: entry.year,
+                                                            posterPath: nil,
+                                                            voteAverage: nil)
+                                        Task { await matchTmdb(item) }
+                                    }
+                                } label: {
+                                    CustomEntryCell(entry: entry)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal)
+                    }
+                }
             }
         }
     }
@@ -634,5 +683,40 @@ private struct HomeSkeletonView: View {
             .padding(.horizontal)
         }
         .accessibilityLabel("正在加载首页")
+    }
+}
+
+// MARK: - G15 自定义栏目单元
+
+/// 自定义栏目海报单元：AsyncImage 加载预取海报（nil → 占位图）；
+/// 名称 + 年份副标（内容源条目无海报/年份即降级）。
+private struct CustomEntryCell: View {
+    let entry: CustomSectionEntryDTO
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Group {
+                if let urlText = entry.artworkURL, let url = URL(string: urlText) {
+                    AsyncImage(url: url) { image in
+                        image.resizable().aspectRatio(contentMode: .fill)
+                    } placeholder: {
+                        Rectangle().fill(Color.gray.opacity(0.18))
+                    }
+                } else {
+                    Rectangle().fill(Color.gray.opacity(0.18))
+                }
+            }
+            .frame(width: 92, height: 138)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            Text(entry.name)
+                .font(.caption)
+                .lineLimit(1)
+                .frame(width: 92, alignment: .leading)
+            if let year = entry.year, !year.isEmpty {
+                Text(year)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }
