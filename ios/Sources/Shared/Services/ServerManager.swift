@@ -40,11 +40,13 @@ final class ServerManager: ObservableObject {
     @Published private(set) var tokenSaveWarning = false
 
     init(defaults: UserDefaults? = nil,
-         bridge: EmbyLANWriteBridge = .shared,
+         bridge: EmbyLANWriteBridge? = nil,
          tokens: SecretStore = .shared) {
         let store = defaults ?? UserDefaults(suiteName: EmbyLANWriteBridge.appGroupID) ?? .standard
         self.defaults = store
-        self.bridge = bridge
+        // 默认参数在 nonisolated 上下文求值（@MainActor 的 .shared 会警告，
+        // Swift 6 模式下是错误）→ nil 默认 + init 体内回退。
+        self.bridge = bridge ?? EmbyLANWriteBridge.shared
         self.tokens = tokens
 
         // 读取多服务器列表（token 从共享 Keychain 回填）。

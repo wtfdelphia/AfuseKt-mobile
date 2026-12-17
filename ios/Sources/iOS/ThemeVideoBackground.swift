@@ -57,7 +57,7 @@ final class LoopingVideoUIView: UIView {
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main) { [weak self, weak item] _ in
-                item?.seek(to: .zero)
+                item?.seek(to: .zero, completionHandler: nil)
                 self?.player?.play()
             }
         newPlayer.play()
