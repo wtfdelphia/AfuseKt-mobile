@@ -7,11 +7,13 @@ name: iOS CI
 #                    archive 两个 target 并打包为未签名 .ipa 上传工件。
 #
 # 稳定性约定：
-#   - runs-on 单标准池 macos-15（镜像自带 Xcode 26.3，显式 xcode-select
-#     固定基线）。macos-14 试水（12-17 晚 macos-15 池 ~50min 无放行时切）：
-#     push/PR/dispatch 三连 run 全部 0–3 秒取消、steps=0、无 runner——
-#     疑标签已退役；回 macos-15 硬磨——15:01 排队取消是其拥堵模式
-#     （d98847d 第三次尝试拿到机器 + 工件）。
+#   - runs-on 标准池 macos-26（arm64 GA；runner-images README：macos-latest
+#     亦指向 26 arm64。镜像自带 Xcode 26.3，显式 xcode-select 固定基线，
+#     没有则防御性回退镜像默认）。试水史（12-17 晚）：macos-15 池 ~70min
+#     无放行 + 5 连 15:01 排队取消 → 换 macos-26 探路；macos-14 三连 run
+#     0–3 秒取消（标签 2026-11-02 退役，changelog + #13518）；macos-15 仍
+#     GA——若 macos-26 也 15:01 砍 → 回 macos-15 硬磨或与用户议
+#     matrix 双池/大容量。
 #   - 实测结论：GitHub 标签数组是 AND 语义——三标签
 #     [macos-26, macos-15, xcode-27] 的 run runner_name 始终为空
 #     （排队 95min 未分配），唯一真正起跑的是单标签 macos-15
@@ -52,7 +54,7 @@ env:
 jobs:
   build-and-package:
     name: Build + Package（iOS/tvOS）
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
