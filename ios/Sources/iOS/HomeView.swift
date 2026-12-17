@@ -146,10 +146,9 @@ struct HomeView: View {
                 }
                 .padding(.vertical, 16)
             }
-            // TMDB 匹配到 Emby 条目 → 进 Emby 详情（navigationDestination，iOS 16+）。
-            .navigationDestination(item: $tmdbNavTarget) { item in
-                DetailView(item: item)
-            }
+            // TMDB 匹配到 Emby 条目 → 进 Emby 详情（navigationDestination(item:) 是
+            // iOS 17+，TmdbDetailDestination 内已包 #available；iOS 16 命中不跳转）。
+            .modifier(TmdbDetailDestination(target: $tmdbNavTarget))
             .sheet(item: $tmdbUnmatched) { item in
                 TmdbUnmatchedSheet(item: item) { matched in
                     tmdbUnmatched = nil
@@ -607,7 +606,7 @@ private struct TmdbUnmatchedSheet: View {
                         .frame(width: 140, height: 210)
                     Text(item.name).font(.title2.bold())
                     Text([item.year, item.mediaType == "tv" ? "电视剧" : "电影"]
-                            .filter { !$0.isEmpty }
+                            .compactMap { $0 }
                             .joined(separator: " · "))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -717,6 +716,22 @@ private struct CustomEntryCell: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+/// navigationDestination(item:) 是 iOS 17+；部署目标 16 → 包一层 #available。
+/// iOS 16 上 TMDB 匹配命中不跳转（target 置位但无目的地）。
+private struct TmdbDetailDestination: ViewModifier {
+    @Binding var target: EmbyItem?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 17.0, *) {
+            content.navigationDestination(item: $target) { item in
+                DetailView(item: item)
+            }
+        } else {
+            content
         }
     }
 }

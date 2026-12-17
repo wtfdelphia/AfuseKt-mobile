@@ -614,10 +614,7 @@ private final class IgnoredCertificateDelegate: NSObject, URLSessionDelegate {
     func urlSession(_ session: URLSession,
                     didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        guard let host = challenge.protectionSpace.host else {
-            completionHandler(.performDefaultHandling, nil)
-            return
-        }
+        let host = challenge.protectionSpace.host
         let lowered = host.lowercased()
         let matches = EmbyClient.ignoredCertificateHostPatterns().contains { pattern in
             if pattern.hasPrefix("*.") {

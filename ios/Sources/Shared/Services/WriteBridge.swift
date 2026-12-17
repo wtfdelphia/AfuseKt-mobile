@@ -12,7 +12,9 @@ import Combine
 @MainActor
 final class EmbyLANWriteBridge: ObservableObject {
     static let shared = EmbyLANWriteBridge()
-    static let appGroupID = "group.com.attempt.afusekt"
+    /// 非隔离常量：@MainActor 类的静态成员被大量非隔离上下文引用
+    /// （Swift 6 模式下 isolated 访问会报错；String 字面量天然 Sendable）。
+    nonisolated static let appGroupID = "group.com.attempt.afusekt"
 
     private static let recordsLimit = 200
 

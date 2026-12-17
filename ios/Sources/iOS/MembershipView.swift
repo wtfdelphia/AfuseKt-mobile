@@ -120,7 +120,7 @@ struct MembershipView: View {
     private func benefitRow(name: String, detail: String, locked: Bool) -> some View {
         HStack(spacing: 12) {
             Image(systemName: locked ? "lock" : "checkmark.seal.fill")
-                .foregroundStyle(locked ? .secondary : .green)
+                .foregroundStyle(locked ? AnyShapeStyle(.secondary) : AnyShapeStyle(.green))
                 .frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(name)
@@ -159,7 +159,7 @@ struct MembershipView: View {
     // MARK: 恢复购买
 
     private var restoreSection: some View {
-        Section("恢复购买") {
+        Section {
             Button {
                 restore()
             } label: {
@@ -172,6 +172,8 @@ struct MembershipView: View {
             if let restoreMessage {
                 Text(restoreMessage).font(.footnote).foregroundStyle(.secondary)
             }
+        } header: {
+            Text("恢复购买")
         } footer: {
             Text("恢复购买请使用购买时的账号；本定制版为本地解锁，恢复即置为永久 PRO。")
         }

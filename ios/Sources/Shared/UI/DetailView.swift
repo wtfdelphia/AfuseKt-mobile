@@ -41,6 +41,7 @@ struct DetailView: View {
     @State private var actionMessage: String?
     @State private var showDeleteConfirm = false
     @State private var showDanmakuImporter = false
+    @State private var danmakuImportMessage: String?
 
     // batch4b-0 N2：外部平台评分（TMDB + Trakt 两源；两者皆无整行隐藏）
     @State private var tmdbRating: Double?
@@ -246,18 +247,20 @@ struct DetailView: View {
         }
     }
 
+    /// 出品信息文本（分级 · 国家 · 工作室；全空返回 nil）。
+    private var productionText: String? {
+        var parts: [String] = []
+        if let rating = displayedItem.officialRating, !rating.isEmpty { parts.append(rating) }
+        if let country = displayedItem.productionCountries?.first, !country.isEmpty { parts.append(country) }
+        if let studio = displayedItem.studios?.first, !studio.isEmpty { parts.append(studio) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     /// 出品国家 / 工作室 / 官方分级（字段缺失即整行隐藏）。
     @ViewBuilder
     private var productionLine: some View {
-        let country = displayedItem.productionCountries?.first
-        let studio = displayedItem.studios?.first
-        let rating = displayedItem.officialRating
-        if country != nil || studio != nil || rating != nil {
-            var parts: [String] = []
-            if let rating, !rating.isEmpty { parts.append(rating) }
-            if let country, !country.isEmpty { parts.append(country) }
-            if let studio, !studio.isEmpty { parts.append(studio) }
-            Text(parts.joined(separator: " · "))
+        if let text = productionText {
+            Text(text)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -276,7 +279,9 @@ struct DetailView: View {
                             Text(seasonLabel(season)).tag(Optional(season.id))
                         }
                     }
+                    #if !os(tvOS)
                     .pickerStyle(.menu)
+                    #endif
                     .onChange(of: selectedSeasonID) { id in
                         Task { await loadSeasonEpisodes(id) }
                     }
@@ -1086,7 +1091,7 @@ struct DetailView: View {
     private var traktRatingSheet: some View {
         NavigationView {
             Form {
-                Section("Trakt 评分（1–10）") {
+                Section {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 5),
                               spacing: 10) {
                         ForEach(1...10, id: \.self) { value in
@@ -1104,6 +1109,8 @@ struct DetailView: View {
                         }
                     }
                     .padding(.vertical, 4)
+                } header: {
+                    Text("Trakt 评分（1–10）")
                 } footer: {
                     Text("推送到 Trakt /sync/ratings；剧集条目按 show 维度评分。重复推送由 Trakt 服务端去重。")
                 }
@@ -1141,7 +1148,7 @@ struct DetailView: View {
         actionMessage = "已加入下载队列"
     }
 
-    private func importDanmaku(from result: Result<[URL], Error>) {
+    private func importDanmaku(from result: Result<URL, Error>) {
         guard case .success(let url) = result else { return }
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }

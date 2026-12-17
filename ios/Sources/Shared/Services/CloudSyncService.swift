@@ -42,7 +42,7 @@ final class CloudSyncService {
             var payload: Data
             var updatedAt: Date
         }
-        _ = try await request(path: "api/v1/cloud/file",
+        try await requestVoid(path: "api/v1/cloud/file",
                               method: "POST",
                               body: try JSONEncoder().encode(
                                 Body(kind: kind.rawValue, payload: payload, updatedAt: Date())))
@@ -74,14 +74,15 @@ final class CloudSyncService {
 
     /// 删除云端快照。
     func delete(kind: Kind) async throws {
-        _ = try await request(path: "api/v1/cloud/file?kind=\(kind.rawValue)",
+        try await requestVoid(path: "api/v1/cloud/file?kind=\(kind.rawValue)",
                               method: "DELETE",
                               body: nil)
     }
 
-    private func request<T: Decodable>(path: String,
-                                       method: String,
-                                       body: Data?) async throws -> T {
+    /// 构建 + 执行 + 状态码校验，返回 Data（upload/delete 经 requestVoid 消费）。
+    private func requestData(path: String,
+                             method: String,
+                             body: Data?) async throws -> Data {
         guard let requestURL = URL(string: path, relativeTo: baseURL) else {
             throw EmbyError.badURL
         }
@@ -98,10 +99,24 @@ final class CloudSyncService {
             let snippet = String(data: data.prefix(200), encoding: .utf8) ?? ""
             throw EmbyError.http(status: http?.statusCode ?? -1, body: snippet)
         }
+        return data
+    }
+
+    private func request<T: Decodable>(path: String,
+                                       method: String,
+                                       body: Data?) async throws -> T {
+        let data = try await requestData(path: path, method: method, body: body)
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
             throw EmbyError.decoding(String(describing: error))
         }
+    }
+
+    /// 空 body 响应（DELETE / 部分 POST）：只校验状态码，不解码。
+    private func requestVoid(path: String,
+                             method: String,
+                             body: Data?) async throws {
+        _ = try await requestData(path: path, method: method, body: body)
     }
 }

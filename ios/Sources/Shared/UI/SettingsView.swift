@@ -149,7 +149,7 @@ struct SettingsView: View {
     // MARK: 播放器
 
     private var playerSection: some View {
-        Section("播放器") {
+        Section {
             #if os(iOS)
             // G5：当前播放器（tvOS 无外部播放器，仅地址模式生效）。
             Picker("当前播放器", selection: $appSettings.preferredPlayer) {
@@ -184,6 +184,8 @@ struct SettingsView: View {
             Toggle("后台播放", isOn: $appSettings.backgroundPlayback)
             #endif
             Toggle("播放器截图", isOn: $appSettings.screenshotEnabled)
+        } header: {
+            Text("播放器")
         } footer: {
             Text("「从头播放提示」：上次播放接近结尾时询问是否从头播放，关闭后直接续播。片头片尾：打开跳过开关后才可以正常进行片头片尾跳过按钮或者自动跳转；片尾时长同时作为片尾提示条/自动下一集的剩余阈值。第三方播放器模式无播放记录；「原画（直出）」由服务器直出原文件不转码，大文件建议局域网使用。")
         }
@@ -193,7 +195,7 @@ struct SettingsView: View {
 
     /// G8 首页形态与轮播细配（tvOS 首页是 TVHomeView，不消费这些设置）。
     private var homeSection: some View {
-        Section("首页") {
+        Section {
             #if os(iOS)
             // G15：栏目管理入口（CustomSectionsEditorView 在 iOS 目录；
             // homeSection 本体双端编译——入口单独守卫）。
@@ -211,6 +213,8 @@ struct SettingsView: View {
             Toggle("轮播展示简介", isOn: $appSettings.carouselShowOverview)
             Toggle("隐藏首栏目标题", isOn: $appSettings.carouselHideFirstRowTitle)
             Toggle("降低轮播画质", isOn: $appSettings.carouselLowerQuality)
+        } header: {
+            Text("首页")
         } footer: {
             Text("「轮播展示简介」关闭后，轮播将不展示影视简介；媒体库首页 = 电影/电视剧分面横排；本地库首页当前以本地播放记录展示（退化实现，本地库 NFO 落地后替换）。")
         }
@@ -224,7 +228,7 @@ struct SettingsView: View {
     /// vip_feature_library_source_sync「资源库云同步」；本定制版 Pro 恒开，
     /// 锁形图标按 entitlements.isPro 预留）。
     private var cloudSyncSection: some View {
-        Section("云同步") {
+        Section {
             HStack {
                 Text("上次同步")
                 Spacer()
@@ -274,6 +278,8 @@ struct SettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+        } header: {
+            Text("云同步")
         } footer: {
             Text("选择从云端同步配置或者上传当前配置；token 只存本机 Keychain、不进云端。⚠️ 一旦更改邮箱，所有云端配置都会失效，所有设备需要重新登录！云同步/官方账号依赖原厂服务器 attemptd.work（独立开发者），服务不可用时优雅降级，核心播放不受影响。")
         }
@@ -379,7 +385,7 @@ struct SettingsView: View {
     /// 注：定义本体也要 #if os(iOS) 守卫——tvOS target 不编译
     /// Sources/iOS/RootTabView，裸引用会挂 tvOS 编译。
     private var navigationSection: some View {
-        Section("APP 导航配置") {
+        Section {
             ForEach(RootTabView.tabRegistry.filter { !$0.pinned }) { tab in
                 Toggle(isOn: Binding(
                     get: { !appSettings.hiddenTabs.contains(tab.key) },
@@ -400,6 +406,8 @@ struct SettingsView: View {
                     Text(tab.title).tag(tab.key)
                 }
             }
+        } header: {
+            Text("APP 导航配置")
         } footer: {
             Text("首页与设置恒显；「启动首页」决定杀进程重进后的首屏落点。")
         }
@@ -411,7 +419,7 @@ struct SettingsView: View {
     /// 原版「TV 显示二维码 → 手机扫码输入」简化为手机端直填下发
     /// （NWListener 单通道已够，注释即取舍）。
     private var tvSection: some View {
-        Section("TV 增强") {
+        Section {
             ForEach(TVSectionStore.registry) { section in
                 Toggle(isOn: Binding(
                     get: { tvSectionStore.isVisible(section.key) },
@@ -453,6 +461,8 @@ struct SettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+        } header: {
+            Text("TV 增强")
         } footer: {
             Text("栏目经 G4 局域网通道下发，TV 首页即时生效；字体/线路同步暂关——局域网通道暂无认证，防同网误劫持，配对签名通道（6 位码 → 共享密钥 → HMAC）上线后恢复；多端线路同步需要 Pro 会员。")
         }
@@ -501,7 +511,7 @@ struct SettingsView: View {
     // MARK: 字幕
 
     private var subtitleSection: some View {
-        Section("字幕") {
+        Section {
             VStack(alignment: .leading) {
                 Text("默认字幕大小：×\(String(format: "%.1f", appSettings.subtitleSize))")
                 Slider(value: $appSettings.subtitleSize, in: 0.5...3.0, step: 0.1)
@@ -524,6 +534,8 @@ struct SettingsView: View {
                     Text(mode.displayName).tag(mode)
                 }
             }
+        } header: {
+            Text("字幕")
         } footer: {
             Text("开启字幕记忆后，影片或季已保存的大小优先（记忆轨优先于首选语言）。选择语言后会在播放页优先选择匹配字幕；自动会沿用当前选轨逻辑。ASS/SSA 通常使用字幕自带样式；force 可使用所选字体，strip 仅保留文本。")
         }
@@ -532,7 +544,7 @@ struct SettingsView: View {
     // MARK: 弹幕
 
     private var danmakuSection: some View {
-        Section("弹幕") {
+        Section {
             Toggle("弹幕总开关", isOn: $appSettings.danmakuEnabled)
             if appSettings.danmakuEnabled {
                 VStack(alignment: .leading) {
@@ -567,6 +579,8 @@ struct SettingsView: View {
                     }
                 }
             }
+        } header: {
+            Text("弹幕")
         } footer: {
             Text("弹幕来自在线 API 或本地导入（详情页「导入弹幕」，支持 .json / .xml）；在线命中优先、本地兜底；tvOS 端默认关闭。")
         }
@@ -575,7 +589,7 @@ struct SettingsView: View {
     // MARK: 外观
 
     private var appearanceSection: some View {
-        Section("外观") {
+        Section {
             ForEach(ThemeColorOption.allCases) { option in
                 Button {
                     theme.colorOption = option
@@ -608,6 +622,8 @@ struct SettingsView: View {
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
             #endif
+        } header: {
+            Text("外观")
         } footer: {
             Text("深色优先配色跟随系统；玻璃 UI 关闭后毛玻璃容器降级为半透明纯色；主题视频为首页背景（加载失败自动退化为静态背景）。")
         }
@@ -616,10 +632,12 @@ struct SettingsView: View {
     // MARK: 资源库
 
     private var librarySection: some View {
-        Section("资源库") {
+        Section {
             Toggle("默认网格布局", isOn: $appSettings.libraryGridLayout)
             Toggle("封面评分标识", isOn: $appSettings.ratingBadgeEnabled)
             Toggle("优先展示艺术图", isOn: $appSettings.preferArtwork)
+        } header: {
+            Text("资源库")
         } footer: {
             Text("「优先展示艺术图」开启后优先使用艺术图，没有则使用名称 Logo（当前以海报接口为准，接入点见 PosterCell）。")
         }
@@ -628,7 +646,7 @@ struct SettingsView: View {
     // MARK: 网络
 
     private var networkSection: some View {
-        Section("网络") {
+        Section {
             Toggle("服务器发现优先走局域网 mDNS", isOn: $appSettings.preferLANDiscovery)
             HStack {
                 Text("图片缓存上限")
@@ -651,6 +669,8 @@ struct SettingsView: View {
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
                 #endif
+        } header: {
+            Text("网络")
         } footer: {
             Text("忽略证书域名作用于 EmbyClient 的 API 请求，支持 *.domain 通配；多个域名用逗号分隔，留空恢复严格验证。视频流由 AVPlayer 直连、不走该 URLSession——自签名证书服务器可能列表正常但无法播放（三轮返工 #5）。")
         }
@@ -704,7 +724,7 @@ struct SettingsView: View {
     // MARK: 在线字幕（Phase C C3）
 
     private var onlineSubtitleSection: some View {
-        Section("在线字幕") {
+        Section {
             Toggle("在线字幕", isOn: $appSettings.onlineSubtitleEnabled)
             TextField("assrt.net token（可留空免 key）", text: $appSettings.assrtToken)
                 #if os(iOS)
@@ -721,6 +741,8 @@ struct SettingsView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 #endif
+        } header: {
+            Text("在线字幕")
         } footer: {
             Text("字幕服务由assrt.net提供；OpenSubtitles 服务账号每天提供 20 次下载额度。key 留空的来源显示「去配置」。")
         }
@@ -729,7 +751,7 @@ struct SettingsView: View {
     // MARK: 内容源（Phase C C2）
 
     private var contentSourceSection: some View {
-        Section("内容源") {
+        Section {
             if contentManager.sources.isEmpty {
                 Text("还没有内容源；添加 Alist / WebDAV 后可在首页浏览播放。")
                     .foregroundStyle(.secondary)
@@ -754,6 +776,8 @@ struct SettingsView: View {
                 Label("管理内容源", systemImage: "slider.horizontal.3")
             }
             #endif
+        } header: {
+            Text("内容源")
         } footer: {
             Text("Strm 为内容源内的 .strm 文件形态：文件内容即播放地址，直接播放。")
         }
@@ -762,7 +786,7 @@ struct SettingsView: View {
     // MARK: TMDB（Phase C C4）
 
     private var tmdbSection: some View {
-        Section("TMDB") {
+        Section {
             TextField("TMDB API key（v3 key 或 read token）", text: $appSettings.tmdbApiKey)
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
@@ -776,6 +800,8 @@ struct SettingsView: View {
             }
             // N2（GAP-ROUND2）：详情页外部平台评分（TMDB + Trakt 两源）。
             Toggle("详情页展示平台评分", isOn: $appSettings.showExternalRatings)
+        } header: {
+            Text("TMDB")
         } footer: {
             Text("开启后首页将展示 TMDB 热门内容；轮播数据源即时生效（原语义「选择后次日生效」）。「详情页展示平台评分」在简介下方展示 TMDB 与 Trakt 观众评分（两源皆无评分时整行隐藏）。")
         }
@@ -784,7 +810,7 @@ struct SettingsView: View {
     // MARK: Trakt（Phase C C5）
 
     private var traktSection: some View {
-        Section("Trakt") {
+        Section {
             // B+C 返工 #9：OAuth 应用凭据移入设置（去 trakt.tv/api/apps 注册），
             // 未填时设备码登录禁用。
             TextField("Client ID", text: $appSettings.traktClientID)
@@ -802,7 +828,9 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
             HStack {
                 Image(systemName: appSettings.traktAccessToken.isEmpty ? "person.crop.circle" : "checkmark.circle.fill")
-                    .foregroundStyle(appSettings.traktAccessToken.isEmpty ? .secondary : .green)
+                    .foregroundStyle(appSettings.traktAccessToken.isEmpty
+                                     ? AnyShapeStyle(.secondary)
+                                     : AnyShapeStyle(.green))
                 Text(appSettings.traktAccessToken.isEmpty ? "未登录" : "已登录")
                 Spacer()
             }
@@ -855,6 +883,8 @@ struct SettingsView: View {
             if let traktMessage {
                 Text(traktMessage).font(.footnote).foregroundStyle(.secondary)
             }
+        } header: {
+            Text("Trakt")
         } footer: {
             Text("Trakt 同步：同步观看历史与播放进度。播放进度超过 80% 停止时自动推送历史；评分在详情页推送。设备码激活：显示设备码 → 验证页输入 → 自动取回 token（access/refresh 均存 Keychain）；与聚合历史互斥语义见「与 Trakt 追剧日历互斥」。")
         }

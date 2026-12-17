@@ -52,7 +52,7 @@ struct ServerSetupView: View {
     // MARK: 服务列表
 
     private var serverListSection: some View {
-        Section("我的服务器") {
+        Section {
             if manager.servers.isEmpty {
                 Text("还没有服务器，点右上角 + 添加一台。")
                     .foregroundStyle(.secondary)
@@ -80,6 +80,8 @@ struct ServerSetupView: View {
                     .tint(.blue)
                 }
             }
+        } header: {
+            Text("我的服务器")
         } footer: {
             Text("连接成功后写入 App Group，tvOS 端免登录直接使用同一台服务器。")
         }
@@ -297,7 +299,6 @@ private struct ServerEditorView: View {
         let trimmedHost = host.trimmingCharacters(in: .whitespaces)
         let portNumber = Int(port) ?? 8096
         let name = serverName.isEmpty ? "我的 Emby" : serverName
-        let existingID = existing?.id
 
         Task {
             defer { isConnecting = false }
@@ -324,7 +325,7 @@ private struct ServerEditorView: View {
                     config.kind = info.detectedKind
                 }
 
-                if let existingID {
+                if existing != nil {
                     manager.update(config)
                 } else {
                     manager.add(config)

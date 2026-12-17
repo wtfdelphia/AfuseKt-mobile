@@ -588,7 +588,7 @@ struct LibraryRefreshModeSheet: View {
     var body: some View {
         NavigationView {
             Form {
-                Section("刷新模式") {
+                Section {
                     Picker("模式", selection: $mode) {
                         ForEach(LibraryRefreshMode.allCases) { option in
                             Text(option.label).tag(option)
@@ -596,6 +596,8 @@ struct LibraryRefreshModeSheet: View {
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
+                } header: {
+                    Text("刷新模式")
                 } footer: {
                     // strings.xml: sync_mode_tip（差异删除语义）/ folder_refresh_limit。
                     Text(mode == .diffDelete

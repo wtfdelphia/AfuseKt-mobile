@@ -208,6 +208,7 @@ final class TVFontStore: ObservableObject {
 /// 线路同步应用（TV 端）：用发送端线路替换 TV 当前服务器配置的线路，
 /// 局域网优先线路存在时同步设为当前线路；无服务器配置时忽略。
 enum TVLineSync {
+    @MainActor
     static func apply(lines: [ServerLine]) {
         guard !lines.isEmpty,
               var config = EmbyLANWriteBridge.shared.loadServerConfig() else { return }
@@ -230,6 +231,8 @@ enum TVLineSync {
 enum SendToTVService {
     /// mDNS 服务类型（LANDiscovery 的 _embyxmrpc 同款命名习惯）。
     static let bonjourType = "_afusekt-send._tcp"
+    /// mDNS 服务名（start 广播与 updateTXTRecord 重设 service 共用）。
+    static let bonjourName = "Afusekt Send"
     /// 队列上限（PLAN：≤20 条 FIFO）。
     static let queueLimit = 20
     /// 兜底播放列表名（strings.xml: tmdb_send_to_tv_* 语义）。
@@ -268,8 +271,8 @@ final class SendToTVHost: ObservableObject {
         guard listener == nil else { return }
         do {
             let newListener = try NWListener(using: .tcp)
-            newListener.service = NWListener.Service(type: SendToTVService.bonjourType,
-                                                     name: "Afusekt Send")
+            newListener.service = NWListener.Service(name: SendToTVService.bonjourName,
+                                                     type: SendToTVService.bonjourType)
             newListener.newConnectionHandler = { [weak self] connection in
                 Task { @MainActor [weak self] in
                     self?.handle(connection)
@@ -315,9 +318,17 @@ final class SendToTVHost: ObservableObject {
         return listener != nil
     }
 
-    /// TXT 记录带 pending 数（tvOS/系统侧可见）。
+    /// TXT 记录带 pending 数（tvOS/系统侧可见）。txtRecord 是只读原始字节
+    /// （Data?），更新 = 同名同 type 重设 service；Bonjour TXT 编码 =
+    /// 1 字节键值段长度 + 段内容。
     private func updateTXTRecord() {
-        listener?.service?.txtRecord = ["pending": "\(queue.count)"]
+        let entry = Data("pending=\(queue.count)".utf8)
+        var txt = Data()
+        txt.append(UInt8(entry.count))
+        txt.append(entry)
+        listener?.service = NWListener.Service(name: SendToTVService.bonjourName,
+                                               type: SendToTVService.bonjourType,
+                                               txtRecord: txt)
     }
 
     // MARK: 连接处理

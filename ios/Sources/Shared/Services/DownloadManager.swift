@@ -300,6 +300,7 @@ final class DownloadManager: NSObject, ObservableObject, URLSessionDownloadDeleg
     // MARK: 内部
 
     /// 下载源地址：当前服务器 → EmbyClient.downloadURL（原文件流，带 token / 生效线路）。
+    @MainActor
     private func resolveDownloadURL(itemID: String) -> URL? {
         guard let config = ServerManager.shared.currentServer else { return nil }
         return EmbyClient(config: config).downloadURL(itemID: itemID)

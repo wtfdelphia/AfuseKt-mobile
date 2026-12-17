@@ -367,7 +367,7 @@ struct EmbyMediaStream: Codable, Equatable, Hashable {
 // MARK: - 详情增强模型（Phase B §2）
 
 /// 演职员（BaseItemDto.People 元素）。
-struct EmbyPerson: Codable, Identifiable, Equatable {
+struct EmbyPerson: Codable, Identifiable, Equatable, Hashable {
     /// Director / Actor / Writer 等。
     var type: String?
     var name: String
@@ -381,7 +381,7 @@ struct EmbyPerson: Codable, Identifiable, Equatable {
 }
 
 /// 外部标识（BaseItemDto.ProviderIds）。
-struct EmbyProviderIds: Codable, Equatable {
+struct EmbyProviderIds: Codable, Equatable, Hashable {
     var imdb: String?
     var tmdb: String?
     var tvdb: String?
@@ -403,7 +403,7 @@ struct EmbyProviderIds: Codable, Equatable {
 }
 
 /// 用户数据（BaseItemDto.UserData）。
-struct EmbyUserData: Codable, Equatable {
+struct EmbyUserData: Codable, Equatable, Hashable {
     var played: Bool?
     var favorite: Bool?
     /// 播放进度（ticks；G3 PosterCell 在播进度条数据源）。
@@ -417,7 +417,7 @@ struct EmbyUserData: Codable, Equatable {
 }
 
 /// 章节（BaseItemDto.Chapters 元素；字段随 Emby 版本漂移，宽松解码）。
-struct EmbyChapter: Codable, Identifiable {
+struct EmbyChapter: Codable, Identifiable, Equatable, Hashable {
     var name: String?
     var startPositionTicks: Int?
 

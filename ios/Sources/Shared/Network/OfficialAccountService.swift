@@ -36,6 +36,14 @@ struct OfficialAccountDevice: Codable, Equatable, Identifiable {
         let nameAlt = try container.decodeIfPresent(String.self, forKey: .nameAlt)
         name = nameMain ?? nameAlt
     }
+
+    /// 自定义 CodingKeys（deviceId/deviceIdAlt/deviceIdLower/name/nameAlt）无
+    /// deviceID/name 同名 case → Encodable 合成失败，手写回编码。
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(deviceID, forKey: .deviceId)
+        try container.encodeIfPresent(name, forKey: .name)
+    }
 }
 
 /// 登录结果（G1）：直接拿到 token，或服务器要求二步验证码

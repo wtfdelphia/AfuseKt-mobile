@@ -222,7 +222,7 @@ extension TmdbItem: Decodable {
         let relDate = try container.decodeIfPresent(String.self, forKey: .releaseDate)
         let airDate = try container.decodeIfPresent(String.self, forKey: .firstAirDate)
         let date = relDate ?? airDate
-        year = TmdbClient.yearPrefix(date)
+        year = Self.yearPrefix(date)
         posterPath = try container.decodeIfPresent(String.self, forKey: .posterPath)
         voteAverage = try container.decodeIfPresent(Double.self, forKey: .voteAverage)
     }

@@ -48,8 +48,9 @@ struct AccountView: View {
 
     // MARK: 未登录
 
+    @ViewBuilder
     private func loginSections(remoteService: RemoteOfficialAccountService?) -> some View {
-        Section("登录") {
+        Section {
             TextField("邮箱", text: $email)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -79,6 +80,8 @@ struct AccountView: View {
                 }
             }
             .disabled(email.isEmpty || password.isEmpty || isBusy)
+        } header: {
+            Text("登录")
         } footer: {
             Text(isTokenInvalid ? "Token失效，请重新登录。"
                                 : "未登录不阻塞任何媒体功能；账号用于资源库同步与多端配置。")
@@ -87,6 +90,7 @@ struct AccountView: View {
 
     // MARK: 已登录
 
+    @ViewBuilder
     private func loggedInSections(_ remoteService: RemoteOfficialAccountService) -> some View {
         Section("账号状态") {
             if let account {

@@ -17,7 +17,7 @@ final class SendToTVReceiver: ObservableObject {
 
     private var browser: NWBrowser?
     /// G10 修复：browse 发现的 endpoint 是 .service（name/type/domain），
-    /// 不是 .hostPort——先建 NWConnection 等 ready，再从 currentEndpoint
+    /// 不是 .hostPort——先建 NWConnection 等 ready，再从 currentPath.remoteEndpoint
     /// 解析 host/port 后拉取；按解析出的 host:port 去重（端口变化→重拉）。
     private var resolver: NWConnection?
     private var lastFetchedHostPort: String?
@@ -45,7 +45,7 @@ final class SendToTVReceiver: ObservableObject {
         newBrowser.start(queue: .main)
     }
 
-    /// .service endpoint → NWConnection ready → currentEndpoint 解析 host/port → 拉载荷。
+    /// .service endpoint → NWConnection ready → currentPath.remoteEndpoint 解析 host/port → 拉载荷。
     private func resolveAndFetch(_ result: NWBrowser.Result) {
         resolver?.cancel()
         let connection = NWConnection(to: result.endpoint, using: .tcp)
@@ -55,8 +55,9 @@ final class SendToTVReceiver: ObservableObject {
                 guard let self, self.resolver === connection else { return }
                 switch state {
                 case .ready:
-                    guard let endpoint = connection.currentEndpoint,
-                          case .hostPort(let host, let port) = endpoint else { return }
+                    // connection.endpoint 是构造时的 .service；ready 后解析出的
+                    // host/port 在 currentPath.remoteEndpoint（NWEndpoint?）。
+                    guard case .hostPort(let host, let port) = connection.currentPath?.remoteEndpoint else { return }
                     let key = "\(host):\(port)"
                     guard key != self.lastFetchedHostPort else { return }
                     self.lastFetchedHostPort = key

@@ -57,7 +57,7 @@ struct LocalLibraryView: View {
         .fileImporter(isPresented: $showImporter,
                       allowedContentTypes: [.folder],
                       allowsMultipleSelection: false) { result in
-            if case .success(let url) = result {
+            if case .success(let urls) = result, let url = urls.first {
                 library.selectDirectory(url)
             }
         }
@@ -163,7 +163,7 @@ struct LocalMediaCard: View {
             Text(item.name)
                 .font(.subheadline)
                 .lineLimit(1)
-            Text([String?(item.year.map(String.init)), item.uniqueID]
+            Text([item.year.map { "\($0)" }, item.uniqueID]
                     .compactMap { $0 }
                     .joined(separator: " · "))
                 .font(.caption)

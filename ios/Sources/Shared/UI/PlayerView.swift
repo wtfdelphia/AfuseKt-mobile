@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import AVFoundation
 #if os(iOS)
 import UIKit
 import CoreImage
@@ -10,7 +11,7 @@ import CoreImage
 /// - 播放内核：iOS 用 AVPlayerLayer 承载（画中画 / 截图需要 layer）；tvOS 沿用 AVKit VideoPlayer。
 /// - 倍速：0.5–2.0 菜单（tvOS 16 无 Menu → 循环切换按钮），`player.defaultRate` 实现。
 /// - 手势（iOS）：双击左右半屏快进退 10s、长按 2x 快进、双指缩放（videoScale）。
-/// - 音轨/字幕真切换：AVAsset mediaSelectionGroup（playsAudible / legible）枚举 + select；
+/// - 音轨/字幕真切换：AVAsset mediaSelectionGroup（audible / legible）枚举 + select；
 ///   拿不到 group 时回退到 audioTracks/subtitleTracks 占位骨架。
 /// - 字幕大小/延迟：AVPlayer 无公开 text style API——记录到设置 + SubtitleMemoryStore，
 ///   接入点注释见 selectSubtitle / 设置页说明。
@@ -818,43 +819,43 @@ struct PlayerView: View {
     private func refreshTrackOptions() {
         guard let currentItem = player.currentItem else { return }
         let asset = currentItem.asset
-        if let group = asset.mediaSelectionGroup(forMediaCharacteristic: .playsAudible) {
-            let options = (group.options ?? []).map { option in
-                RealTrackOption(id: option.displayName ?? UUID().uuidString,
-                                label: option.displayName ?? "音轨",
+        if let group = asset.mediaSelectionGroup(forMediaCharacteristic: .audible) {
+            let options = group.options.map { option in
+                RealTrackOption(id: option.displayName,
+                                label: option.displayName,
                                 option: option)
             }
             if !options.isEmpty {
                 audioOptions = options
-                selectedAudioLabel = currentItem.currentMediaSelection?
-                    .selectedOptions(in: group)?.first?.displayName ?? "自动"
+                selectedAudioLabel = currentItem.currentMediaSelection
+                    .selectedMediaOption(in: group)?.displayName ?? "自动"
             }
         }
         if let group = asset.mediaSelectionGroup(forMediaCharacteristic: .legible) {
-            let options = (group.options ?? []).map { option in
-                RealTrackOption(id: option.displayName ?? UUID().uuidString,
-                                label: option.displayName ?? "字幕",
+            let options = group.options.map { option in
+                RealTrackOption(id: option.displayName,
+                                label: option.displayName,
                                 option: option)
             }
             if !options.isEmpty {
                 subtitleOptions = options
-                selectedSubtitleLabel = currentItem.currentMediaSelection?
-                    .selectedOptions(in: group)?.first?.displayName ?? "关闭"
+                selectedSubtitleLabel = currentItem.currentMediaSelection
+                    .selectedMediaOption(in: group)?.displayName ?? "关闭"
             }
         }
     }
 
     private func selectAudio(_ option: RealTrackOption) {
         guard let currentItem = player.currentItem,
-              let group = currentItem.asset.mediaSelectionGroup(forMediaCharacteristic: .playsAudible) else { return }
-        currentItem.currentMediaSelection?.select(option.option, in: group)
+              let group = currentItem.asset.mediaSelectionGroup(forMediaCharacteristic: .audible) else { return }
+        currentItem.select(option.option, in: group)
         selectedAudioLabel = option.label
     }
 
     private func selectSubtitle(_ option: RealTrackOption) {
         guard let currentItem = player.currentItem,
               let group = currentItem.asset.mediaSelectionGroup(forMediaCharacteristic: .legible) else { return }
-        currentItem.currentMediaSelection?.select(option.option, in: group)
+        currentItem.select(option.option, in: group)
         selectedSubtitleLabel = option.label
         // 字幕记忆（影片/季维度）：App Group 存储，起播后自动恢复。
         if settings.subtitleMemoryEnabled {

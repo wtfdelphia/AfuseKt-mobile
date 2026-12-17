@@ -120,7 +120,7 @@ private struct TVLibraryScreen: View {
             EmbyItem(id: payload.itemID, name: payload.name, type: "Video")
         }
         return HorizontalPosterRow(title: "来自手机", items: items, client: client) { item in
-            TVDetailWrapper(item: item)
+            TVDetailWrapper(item: item, appState: appState)
         }
     }
 

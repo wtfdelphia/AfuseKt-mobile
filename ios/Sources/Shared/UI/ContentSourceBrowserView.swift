@@ -124,7 +124,7 @@ struct ContentSourceBrowserView: View {
         do {
             let directURL: URL
             if file.isStrm {
-                let fileURL = try provider.fileURL(for: file)
+                let fileURL = try await provider.fileURL(for: file)
                 let (data, _) = try await URLSession.shared.data(from: fileURL)
                 let text = String(data: data, encoding: .utf8)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -134,7 +134,7 @@ struct ContentSourceBrowserView: View {
                 }
                 directURL = url
             } else {
-                directURL = try provider.fileURL(for: file)
+                directURL = try await provider.fileURL(for: file)
             }
             let displayItem = EmbyItem(id: source.id.uuidString + ":" + file.path,
                                        name: file.name.replacingOccurrences(of: ".strm", with: ""),

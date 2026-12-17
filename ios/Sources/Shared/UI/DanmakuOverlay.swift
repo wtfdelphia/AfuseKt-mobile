@@ -80,10 +80,10 @@ final class DanmakuStore: ObservableObject {
         let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
         guard !matches.isEmpty else { return nil }
         return matches.compactMap { match in
-            guard let timeRange = Range(match.range(at: 1), in: nsText),
-                  let textRange = Range(match.range(at: 2), in: nsText),
-                  let time = Double(nsText.substring(with: timeRange)) else { return nil }
-            let content = nsText.substring(with: textRange).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let timeRange = Range(match.range(at: 1), in: text),
+                  let textRange = Range(match.range(at: 2), in: text),
+                  let time = Double(text[timeRange]) else { return nil }
+            let content = String(text[textRange]).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !content.isEmpty else { return nil }
             return DanmakuComment(time: time, text: content)
         }
@@ -184,7 +184,7 @@ struct DanmakuOverlay: View {
             let resolved = context.resolve(
                 Text(comment.text)
                     .font(.system(size: fontSize))
-                    .foregroundStyle(.white.opacity(opacity))
+                    .foregroundColor(.white.opacity(opacity))
                     .shadow(color: .black.opacity(0.6), radius: 1)
             )
             context.draw(resolved, at: CGPoint(x: x + textWidth / 2, y: y + rowHeight / 2), anchor: .center)
