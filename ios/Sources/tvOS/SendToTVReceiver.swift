@@ -54,6 +54,8 @@ final class SendToTVReceiver: ObservableObject {
                     case .removed(let result):
                         self.resolvers[result.endpoint]?.cancel()
                         self.resolvers[result.endpoint] = nil
+                    case .identical:
+                        break  // 结果重播且内容未变——无需重拉
                     }
                 }
             }
