@@ -80,7 +80,7 @@ final class SendToTVReceiver: ObservableObject {
                         return
                     }
                     if let parsed = Self.parseRequest(buffer) {
-                        self.respond(connection, body: parsed)
+                        self.respond(connection, body: parsed.body)
                         return
                     }
                     if complete || error != nil {

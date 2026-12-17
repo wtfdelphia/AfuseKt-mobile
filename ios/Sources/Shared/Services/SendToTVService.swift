@@ -460,10 +460,11 @@ final class SendToTVHost: ObservableObject {
     }
 
     /// 从 TXT `pair=` 采用 TV 配对码（自动配对；同码 adopt 幂等 no-op）。
-    private func adoptPairCode(from metadata: NWBrowser.Result.Metadata?) {
-        guard let txt = metadata?.bonjourTXTRecord,
-              let pairData = txt["pair"],
-              let candidate = String(data: pairData, encoding: .utf8) else { return }
+    private func adoptPairCode(from metadata: NWBrowser.Result.Metadata) {
+        // NWBrowser.Result.Metadata 是枚举：.bonjour(NWTXTRecord) 携带 TXT；
+        // NWTXTRecord 的 subscript 直接返回 String?（值为 UTF-8 解码后的字符串）。
+        guard case let .bonjour(txt) = metadata,
+              let candidate = txt["pair"] else { return }
         PairingStore.shared.adopt(candidate)
     }
 
