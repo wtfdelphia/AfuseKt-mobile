@@ -31,10 +31,10 @@ struct MembershipView: View {
 
     /// Pro 额外权益（strings.xml: vip_forever_pro_user_desc）。
     private let proRows: [(name: String, detail: String)] = [
-        ("资源库云端上传 / 拉取与自动同步", "多端线路同步需要 Pro 会员"),
+        ("资源库云端上传 / 拉取与自动同步", "多端线路同步需要 Pro 会员；云服务托管于原厂服务器（attemptd.work），服务不可用时优雅降级。"),
         ("TV 端使用权", "同一账号在 tvOS 端继续使用全部功能"),
         // batch4 G16 兑现（strings.xml: vip_feature_sync_trakt）。
-        ("Trakt 同步", "Trakt 同步：同步观看历史与播放进度。"),
+        ("Trakt 同步", "Trakt 同步：同步观看历史与播放进度（第三方公共服务，使用自有 Trakt 账号）。"),
     ]
 
     init() {

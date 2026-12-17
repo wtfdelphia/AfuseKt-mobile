@@ -87,6 +87,9 @@ open AfusektSwift.xcodeproj
   lifetime_pro/lifetime_pro_upgrade）与「官方角色 + tier」概念，但默认永久 PRO。
 - **官方账号**（https://www.attemptd.work）：iOS 保留 RemoteOfficialAccountService
   （登录/资源库同步/观看历史同步的协议形状）；tvOS 默认跳过。
+  外部依赖拍板（2026-12-17）：云同步/官方账号**保留 + 降级标注**——与兑换码/
+  破解 APK 同属「外部依赖」风险类；会员页/设置已标注原厂服务器，服务不可用
+  时优雅降级。Trakt 为第三方公共服务（用户自填 client 凭据），风险更低。
 - **Emby 集成**：/emby/Items、/emby/Users、/emby/Shows 系查询、
   /emby/Items/RemoteSearch/Apply/{id} 写回均已覆盖；DLNA 投放未复刻。
 - **更新检查**：Android 版为手动打开 GitHub releases；本定制版整体移除。

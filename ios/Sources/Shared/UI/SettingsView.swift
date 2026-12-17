@@ -275,7 +275,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
         } footer: {
-            Text("选择从云端同步配置或者上传当前配置；token 只存本机 Keychain、不进云端。⚠️ 一旦更改邮箱，所有云端配置都会失效，所有设备需要重新登录！")
+            Text("选择从云端同步配置或者上传当前配置；token 只存本机 Keychain、不进云端。⚠️ 一旦更改邮箱，所有云端配置都会失效，所有设备需要重新登录！云同步/官方账号依赖原厂服务器 attemptd.work（独立开发者），服务不可用时优雅降级，核心播放不受影响。")
         }
         .confirmationDialog("删除云端配置？", isPresented: $showCloudDeleteConfirm) {
             Button("删除", role: .destructive) {
