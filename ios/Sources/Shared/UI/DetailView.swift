@@ -899,8 +899,9 @@ struct DetailView: View {
         }
     }
 
-    /// 发送到 TV（G4 / 4c-0）：优先 LAN 通道（SendToTVHost 发现 TV 后 POST）；
-    /// 未就绪走兜底——写 Emby 播放列表「来自 iPhone」；两路都记 WriteBridge。
+    /// 发送到 TV（G4 / 4c-0S）：优先 LAN 通道（SendToTVHost 向已配对 TV POST，
+    /// async 应答驱动）；未送达（未发现 / 401 / 400）走兜底——写 Emby 播放列表
+    /// 「来自 iPhone」+ 提示原因（lastDeliveryError）；两路都记 WriteBridge。
     private func sendToTV() {
         guard let client = embyClient else { return }
         let payload = SendPayload(itemID: displayedItem.id,
@@ -912,23 +913,24 @@ struct DetailView: View {
         busyAction = "正在发送到 TV…"
         Task {
             let host = SendToTVHost.shared
-            let delivered = host.send(payload)
+            let delivered = await host.send(payload)
+            let failureReason = delivered ? nil : host.lastDeliveryError
             let ok = await bridge.perform(.sendToTV,
                                           itemID: displayedItem.id,
                                           itemName: displayedItem.name) {
                 if delivered {
-                    return "LAN 通道已入队（pending \(host.pendingCount)）"
+                    return "LAN 通道已发送（pending \(host.pendingCount)）"
                 }
-                // 兜底：LAN 不通写播放列表（strings.xml: tmdb_send_to_tv_failed 语义）。
+                // 兜底：LAN 未送达写播放列表（strings.xml: tmdb_send_to_tv_failed 语义）。
                 _ = try await client.savePlaylist(name: SendToTVService.fallbackPlaylistName,
                                                   itemIDs: [displayedItem.id])
-                return "LAN 未就绪，已写入播放列表「来自 iPhone」"
+                return "LAN 未送达，已写入播放列表「来自 iPhone」"
             }
             busyAction = nil
             actionMessage = ok
                 ? (delivered
                     ? "已发送到 TV"
-                    : "已写入播放列表「来自 iPhone」（发送失败。请确认手机和 TV 在同一局域网）")
+                    : "已写入播放列表「来自 iPhone」\(failureReason.map { "（\($0)）" } ?? "（发送失败。请确认手机和 TV 在同一局域网）")")
                 : "发送失败。请确认手机和 TV 在同一局域网，并重试。"
             if ok {
                 // P-f：成功触觉反馈（iOS only）。

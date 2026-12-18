@@ -178,15 +178,16 @@ struct CustomSectionsEditorView: View {
         Task {
             // iOS 端预取条目（TMDB key 缺失 / 源被删 → 空条目，TV 端隐藏该栏目）。
             let dtos = await CustomSectionResolver.resolve(store.sections)
-            let sent = SendToTVHost.shared.sendControl(TVControlPayload(kind: .customSections,
-                                                                        customSections: dtos))
+            // 4c-0S：async 应答驱动——TV 401/400 时提示原因（lastDeliveryError）。
+            let sent = await SendToTVHost.shared.sendControl(TVControlPayload(kind: .customSections,
+                                                                              customSections: dtos))
             isSending = false
             if sent {
                 // strings.xml: tmdb_send_to_tv_success。
                 message = "已发送 \(dtos.count) 个自定义栏目到 TV"
             } else {
-                // strings.xml: tmdb_send_to_tv_failed。
-                message = "发送失败。请确认手机和 TV 在同一局域网，并重新打开 TV 的导入二维码。"
+                message = SendToTVHost.shared.lastDeliveryError
+                    ?? "发送失败。请确认手机和 TV 在同一局域网，并重新打开 TV 的导入二维码。"
             }
         }
     }

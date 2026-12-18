@@ -29,9 +29,13 @@ struct SettingsView: View {
 
     // batch3 G10 —— TV 增强
     @ObservedObject private var tvSectionStore = TVSectionStore.shared
-    /// G10（4c-0）：配对码 + HMAC 共享密钥（TV 节配对 UI 数据源）。
+    /// G10（4c-0S）：配对码 + per-TV 共享密钥（TV 节配对 UI 数据源）。
     @ObservedObject private var pairingStore = PairingStore.shared
     @State private var pairingCodeInput = ""
+    /// 已配对时「重新配对」展开输入（复审 🟡：清除/重配入口）。
+    @State private var showPairInput = false
+    /// 配对握手中（防重复点按）。
+    @State private var pairingBusy = false
     @State private var tvFontName = ""
     @State private var tvFontURL = ""
     @State private var tvMessage: String?
@@ -421,38 +425,72 @@ struct SettingsView: View {
     /// 字幕字体 URL 下发（TV 端下载存 App Group）、线路同步（Pro）。
     /// 原版「TV 显示二维码 → 手机扫码输入」简化为手机端直填下发
     /// （4c-0 反转后为 TV listener + 手机 POST 单通道，注释即取舍）；
-    /// 配对码自动采用（TV TXT 广播）+ 手动输入兜底（PairingStore）。
+    /// 4c-0S：码只在 TV 屏幕显示、手机手动输入（TXT 不带码，防劫持），
+    /// ECDH 密钥协商 + per-TV 存钥（PairingStore）。
 
-    /// G10 配对签名通道（6 位配对码 → 共享密钥 → 每载荷 HMAC）——4c-0 上线：
-    /// 字体/线路入口恢复（接收端 .font/.lines 已恢复，见 SendToTVReceiver.applyControl）；
-    /// 配对码经 TV listener TXT 自动采用，手动输入为兜底入口。
+    /// G10 配对签名通道（6 位配对码 → ECDH/HKDF 共享密钥 → 逐载荷 HMAC）——
+    /// 4c-0 上线、4c-0S 安全重构：TXT 不带码（防同网伪服务劫持），码只在 TV
+    /// 屏幕显示、手机手动输入；密钥按 TV 身份分开存（多 TV 互不抢）；字体/线路
+    /// 入口保持启用（接收端 .font/.lines 已恢复）。
     private static let g10PairingReady = true
 
     private var tvSection: some View {
         Section {
-            // G10（4c-0）：配对状态 + 手动输入兜底（同网发现 TV 时自动采用）。
-            if let code = pairingStore.code {
+            // G10（4c-0S）：配对状态 + 手动输入——TXT 不带码（防劫持），码只在
+            // TV 首页显示；密钥按 TV 身份分开存（多台 TV 互不抢）。
+            ForEach(pairingStore.pairedTVs, id: \.self) { tvID in
                 HStack {
                     Label("已配对", systemImage: "checkmark.seal.fill")
-                    Spacer()
-                    Text(code)
-                        .font(.system(.body, design: .monospaced))
+                    Text(String(tvID.prefix(8)))
+                        .font(.system(.footnote, design: .monospaced))
                         .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("清除") {
+                        pairingStore.unpair(tvID)
+                        showPairInput = false
+                        tvMessage = "已解除该 TV 配对。"
+                    }
+                    .font(.footnote)
                 }
-            } else {
-                Text("未配对——打开同一局域网的 Afusekt TV 自动配对；或手动输入 TV 首页显示的 6 位配对码。")
+            }
+            if pairingStore.pairedTVs.count > 1 {
+                Button("清除全部配对") {
+                    pairingStore.clearAll()
+                    showPairInput = false
+                    tvMessage = "已清除全部配对。"
+                }
+                .font(.footnote)
+            }
+            if pairingStore.pairedTVs.isEmpty || showPairInput {
+                Text("读取 TV 首页显示的 6 位配对码后输入；配对走 Curve25519 ECDH 密钥协商，通道逐载荷 HMAC 签名。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 TextField("配对码（6 位数字）", text: $pairingCodeInput)
                     .keyboardType(.numberPad)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                Button {
-                    adoptPairingCode()
-                } label: {
-                    Text("采用配对码")
+                HStack {
+                    Button {
+                        pairWithTV()
+                    } label: {
+                        Text("配对")
+                    }
+                    .disabled(pairingCodeInput.trimmingCharacters(in: .whitespaces).count != 6
+                              || pairingBusy)
+                    if pairingBusy {
+                        ProgressView()
+                    }
+                    if showPairInput {
+                        Button("收起") {
+                            showPairInput = false
+                        }
+                        .font(.footnote)
+                    }
                 }
-                .disabled(pairingCodeInput.trimmingCharacters(in: .whitespaces).count != 6)
+            } else {
+                Button("重新配对") {
+                    showPairInput = true
+                }
             }
             ForEach(TVSectionStore.registry) { section in
                 Toggle(isOn: Binding(
@@ -500,32 +538,44 @@ struct SettingsView: View {
         } header: {
             Text("TV 增强")
         } footer: {
-            Text("栏目经局域网通道下发，TV 首页即时生效；通道带 6 位配对码 + 共享密钥 HMAC 签名，防同网误劫持；字体文件名与线路均按签名载荷应用（线路仅同服务器 ID 生效）；多端线路同步需要 Pro 会员。")
+            Text("栏目经局域网通道下发，TV 首页即时生效；通道带 6 位配对码 + Curve25519 ECDH/HMAC 签名（密钥按 TV 分开存），防同网误劫持；字体文件名与线路均按签名载荷应用（线路仅同服务器 ID 生效）；多端线路同步需要 Pro 会员。")
         }
     }
 
-    /// G10（4c-0）：手动采用 TV 显示的 6 位配对码（自动发现失败时的兜底）。
-    private func adoptPairingCode() {
+    /// G10（4c-0S）：与首台已发现 TV 配对——POST /pair.json（手机公钥 + 码），
+    /// 双端 ECDH + HKDF 推导同一密钥，手机按 tvID 存钥（per-TV）。
+    private func pairWithTV() {
         let input = pairingCodeInput.trimmingCharacters(in: .whitespaces)
         guard input.count == 6, input.allSatisfy(\.isNumber) else {
             tvMessage = "配对码为 6 位数字，请核对 TV 首页显示的配对码。"
             return
         }
-        pairingStore.adopt(input)
-        pairingCodeInput = ""
-        tvMessage = "已采用配对码 \(input)，后续发送将携带签名。"
+        pairingBusy = true
+        Task {
+            let paired = await SendToTVHost.shared.pairWithFirstDiscoveredTV(code: input)
+            pairingBusy = false
+            if paired {
+                pairingCodeInput = ""
+                showPairInput = false
+                tvMessage = "配对成功——密钥已按该 TV 单独保存。"
+            } else {
+                tvMessage = SendToTVHost.shared.lastDeliveryError
+                    ?? "配对失败。请确认手机和 TV 在同一局域网。"
+            }
+        }
     }
 
     private func sendSectionsToTV() {
         let payload = TVControlPayload(kind: .sections,
                                        visibleSections: tvSectionStore.visibleKeys)
-        if SendToTVHost.shared.sendControl(payload) {
-            // strings.xml: tmdb_send_to_tv_success。
-            tvMessage = String(format: "已发送 %d 个自定义栏目到 TV",
-                               tvSectionStore.visibleKeys.count)
-        } else {
-            // strings.xml: tmdb_send_to_tv_failed。
-            tvMessage = "发送失败。请确认手机和 TV 在同一局域网，并重新打开 TV 的导入二维码。"
+        // 4c-0S：async 应答驱动——TV 401/400 时提示原因（lastDeliveryError）。
+        Task {
+            let sent = await SendToTVHost.shared.sendControl(payload)
+            tvMessage = sent
+                ? String(format: "已发送 %d 个自定义栏目到 TV",
+                           tvSectionStore.visibleKeys.count)
+                : (SendToTVHost.shared.lastDeliveryError
+                    ?? "发送失败。请确认手机和 TV 在同一局域网，并重新打开 TV 的导入二维码。")
         }
     }
 
@@ -533,10 +583,12 @@ struct SettingsView: View {
         let payload = TVControlPayload(kind: .font,
                                        fontName: tvFontName.trimmingCharacters(in: .whitespaces),
                                        fontURL: tvFontURL.trimmingCharacters(in: .whitespaces))
-        if SendToTVHost.shared.sendControl(payload) {
-            tvMessage = "字体已发送，TV 端将自动下载"
-        } else {
-            tvMessage = "发送失败。请确认手机和 TV 在同一局域网。"
+        Task {
+            let sent = await SendToTVHost.shared.sendControl(payload)
+            tvMessage = sent
+                ? "字体已发送，TV 端将自动下载"
+                : (SendToTVHost.shared.lastDeliveryError
+                    ?? "发送失败。请确认手机和 TV 在同一局域网。")
         }
     }
 
@@ -549,10 +601,12 @@ struct SettingsView: View {
                                        serverName: config.name,
                                        lines: config.lines,
                                        serverID: config.id.uuidString)
-        if SendToTVHost.shared.sendControl(payload) {
-            tvMessage = "线路已发送到 TV（\(config.lines.count) 条）"
-        } else {
-            tvMessage = "发送失败。请确认手机和 TV 在同一局域网。"
+        Task {
+            let sent = await SendToTVHost.shared.sendControl(payload)
+            tvMessage = sent
+                ? "线路已发送到 TV（\(config.lines.count) 条）"
+                : (SendToTVHost.shared.lastDeliveryError
+                    ?? "发送失败。请确认手机和 TV 在同一局域网。")
         }
     }
     #endif

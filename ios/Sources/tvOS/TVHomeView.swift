@@ -32,7 +32,7 @@ private struct TVLibraryScreen: View {
     @ObservedObject private var fontStore = TVFontStore.shared
     /// G15：自定义栏目（iOS 端编辑后经 G4 通道下发 remoteSections；tvOS 只消费）。
     @ObservedObject private var customSections = CustomSectionStore.shared
-    /// G10（4c-0）：配对码（headerRow 展示——手机手动配对的输入来源）。
+    /// G10（4c-0S）：配对码（headerRow 展示——手机手动配对的唯一码来源）。
     @ObservedObject private var pairing = PairingStore.shared
     @StateObject private var appState = AppState()
 
@@ -135,8 +135,8 @@ private struct TVLibraryScreen: View {
                     .font(.title3)
                     .foregroundStyle(.secondary)
             }
-            // G10（4c-0）：配对码指示（手机设置 → TV 增强手动配对的输入来源；
-            // 同网自动采用走 listener TXT，此处为兜底展示）。
+            // G10（4c-0S）：配对码指示——TXT 不带码（防劫持），TV 屏幕是手机
+            // 手动配对（设置 → TV 增强）的唯一码来源。
             if let code = pairing.code {
                 Text("· 配对码 \(code)")
                     .font(.caption)
