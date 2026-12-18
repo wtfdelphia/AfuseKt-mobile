@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.attempt.afusekt</string>
+	</array>
+	<!-- 三轮返工 #4：Keychain 组条目删除——代码查询用
+	     group.com.attempt.afusekt 字面量（与 TEAMID.group… 是两条目），
+	     写失败时 SecretStore 两步重试；跨 target 共享实际靠
+	     application-groups 容器 + Keychain 两步写兜底。 -->
+</dict>
+</plist>
