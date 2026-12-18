@@ -215,15 +215,16 @@ final class PairingStore: ObservableObject {
                                  code: String) -> String? {
         guard let privateHex = privateKeyHex(account: privateAccount),
               let privateData = Self.dataFromHex(privateHex),
-              let privateKey = try? Curve25519.KeyAgreement.PrivateKey(rawRepresent: privateData),
+              let privateKey = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: privateData),
               let peerData = Self.dataFromHex(peerPublicKeyHex),
-              let peerPublicKey = try? Curve25519.KeyAgreement.PublicKey(rawRepresent: peerData)
+              let peerPublicKey = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: peerData)
         else { return nil }
-        guard let sharedSecret = try? privateKey.sharedSecret(from: peerPublicKey) else { return nil }
-        let derived = HKDF<SHA256>.deriveKey(inputKeyMaterial: sharedSecret,
-                                             info: Data(Self.keySalt.utf8),
-                                             salt: Data(code.utf8))
-        return Self.hex(from: Data(derived.rawRepresent))
+        guard let sharedSecret = try? privateKey.sharedSecretFromKeyAgreement(with: peerPublicKey) else { return nil }
+        let derived = sharedSecret.hkdfDerivedSymmetricKey(using: SHA256.self,
+                                                           salt: Data(code.utf8),
+                                                           sharedInfo: Data(Self.keySalt.utf8),
+                                                           outputByteCount: 32)
+        return Self.hex(from: derived.withUnsafeBytes { Data($0) })
     }
 
     /// Curve25519 私钥（hex）；Keychain 缺失即生成并回存。
@@ -233,7 +234,7 @@ final class PairingStore: ObservableObject {
             return stored
         }
         let key = Curve25519.KeyAgreement.PrivateKey()
-        let hex = Self.hex(from: key.rawRepresent)
+        let hex = Self.hex(from: key.rawRepresentation)
         secret.set(hex, service: Self.secretService, account: account)
         return hex
     }
@@ -242,9 +243,9 @@ final class PairingStore: ObservableObject {
     private func publicKeyHex(privateAccount: String) -> String? {
         guard let privateHex = privateKeyHex(account: privateAccount),
               let privateData = Self.dataFromHex(privateHex),
-              let key = try? Curve25519.KeyAgreement.PrivateKey(rawRepresent: privateData)
+              let key = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: privateData)
         else { return nil }
-        return Self.hex(from: key.publicKey.rawRepresent)
+        return Self.hex(from: key.publicKey.rawRepresentation)
     }
 
     // MARK: 签名原语
@@ -266,11 +267,14 @@ final class PairingStore: ObservableObject {
         }
     }
 
-    private static func hex(from data: Data) -> String {
+    /// hex 编码（纯函数）。nonisolated：nonisolated 的 hmacHex 也要调用，
+    /// 同步跨隔离上下文免诊断。
+    private nonisolated static func hex(from data: Data) -> String {
         data.map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func dataFromHex(_ hex: String) -> Data? {
+    /// hex 解码（纯函数）。nonisolated：同上，供 hmacHex 同步调用。
+    private nonisolated static func dataFromHex(_ hex: String) -> Data? {
         guard hex.count % 2 == 0 else { return nil }
         var data = Data(capacity: hex.count / 2)
         var index = hex.startIndex
