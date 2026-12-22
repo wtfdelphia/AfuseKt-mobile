@@ -36,6 +36,8 @@ struct SettingsView: View {
     @State private var showPairInput = false
     /// 配对握手中（防重复点按）。
     @State private var pairingBusy = false
+    /// 4c-0T 🔴 5：多 TV 发现时的配对目标选择（nil = 未选；单台自动）。
+    @State private var selectedPairTVID: String?
     @State private var tvFontName = ""
     @State private var tvFontURL = ""
     @State private var tvMessage: String?
@@ -421,6 +423,9 @@ struct SettingsView: View {
     }
     // MARK: TV 增强（batch3 G10，iOS only）
 
+    /// 4c-0T：已发现 TV 列表（多 TV 时用户选择配对目标——不取 first）。
+    @ObservedObject private var sendHost = SendToTVHost.shared
+
     /// G10：TV 栏目显隐（App Group 同设备直读 + G4 通道跨设备下发）、
     /// 字幕字体 URL 下发（TV 端下载存 App Group）、线路同步（Pro）。
     /// 原版「TV 显示二维码 → 手机扫码输入」简化为手机端直填下发
@@ -462,13 +467,22 @@ struct SettingsView: View {
                 .font(.footnote)
             }
             if pairingStore.pairedTVs.isEmpty || showPairInput {
-                Text("读取 TV 首页显示的 6 位配对码后输入；配对走 Curve25519 ECDH 密钥协商，通道逐载荷 HMAC 签名。")
+                Text("在 TV 上按「配对新手机」，读取 2 分钟内显示的 6 位配对码输入；码只参与密钥推导不上线，TV 弹层显示指纹，遥控器按「允许」完成配对。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 TextField("配对码（6 位数字）", text: $pairingCodeInput)
                     .keyboardType(.numberPad)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                // 4c-0T 🔴 5：发现多台 TV 时由用户选择配对哪一台（不取 first）。
+                if sendHost.discoveredTVs.count > 1 {
+                    Picker("配对哪一台", selection: $selectedPairTVID) {
+                        Text("请选择 TV").tag(String?.none)
+                        ForEach(sendHost.discoveredTVs) { tv in
+                            Text("TV \(String(tv.tvID.prefix(8)))").tag(String?(tv.tvID))
+                        }
+                    }
+                }
                 HStack {
                     Button {
                         pairWithTV()
@@ -485,6 +499,18 @@ struct SettingsView: View {
                             showPairInput = false
                         }
                         .font(.footnote)
+                    }
+                }
+                if pairingBusy {
+                    // 🔴 4：手机显示与 TV 弹层同一指纹——比对一致才按「允许」。
+                    if let fingerprint = sendHost.pendingPairFingerprint {
+                        Text("指纹 \(fingerprint)——请与 TV 屏幕比对一致后，在 TV 遥控器上按「允许」。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("等待 TV 确认——请在 TV 遥控器上核对指纹后按「允许」。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                 }
             } else {
@@ -538,28 +564,44 @@ struct SettingsView: View {
         } header: {
             Text("TV 增强")
         } footer: {
-            Text("栏目经局域网通道下发，TV 首页即时生效；通道带 6 位配对码 + Curve25519 ECDH/HMAC 签名（密钥按 TV 分开存），防同网误劫持；字体文件名与线路均按签名载荷应用（线路仅同服务器 ID 生效）；多端线路同步需要 Pro 会员。")
+            Text("栏目经局域网通道下发，TV 首页即时生效；配对走 Curve25519 ECDH 证明握手——码只参与密钥推导不上线，TV 指纹确认后存钥，密钥按 TV 分开存并固定公钥，防同网误劫持；字体文件名与线路均按签名载荷应用（线路仅同服务器 ID 生效）；多端线路同步需要 Pro 会员。")
         }
     }
 
-    /// G10（4c-0S）：与首台已发现 TV 配对——POST /pair.json（手机公钥 + 码），
-    /// 双端 ECDH + HKDF 推导同一密钥，手机按 tvID 存钥（per-TV）。
+    /// 4c-0T：与选定的已发现 TV 配对——证明握手（码不上线）+ TV 指纹确认；
+    /// 多台已发现 TV 时由用户选择配对哪一台（🔴 5，不取 first）。
     private func pairWithTV() {
         let input = pairingCodeInput.trimmingCharacters(in: .whitespaces)
         guard input.count == 6, input.allSatisfy(\.isNumber) else {
-            tvMessage = "配对码为 6 位数字，请核对 TV 首页显示的配对码。"
+            tvMessage = "配对码为 6 位数字，请核对 TV 上显示的配对码。"
+            return
+        }
+        let discovered = sendHost.discoveredTVs
+        guard !discovered.isEmpty else {
+            tvMessage = "未发现 TV。请确认手机和 TV 在同一局域网，TV 已打开。"
+            return
+        }
+        let tv: DiscoveredTV
+        if discovered.count == 1 {
+            tv = discovered[0]
+        } else if let selectedID = selectedPairTVID,
+                  let match = discovered.first(where: { $0.tvID == selectedID }) {
+            tv = match
+        } else {
+            tvMessage = "发现多台 TV，请选择要配对的那一台。"
             return
         }
         pairingBusy = true
         Task {
-            let paired = await SendToTVHost.shared.pairWithFirstDiscoveredTV(code: input)
+            let paired = await sendHost.pair(tv: tv, code: input)
             pairingBusy = false
             if paired {
                 pairingCodeInput = ""
+                selectedPairTVID = nil
                 showPairInput = false
-                tvMessage = "配对成功——密钥已按该 TV 单独保存。"
+                tvMessage = "配对成功——TV 指纹已确认，密钥按该 TV 单独保存。"
             } else {
-                tvMessage = SendToTVHost.shared.lastDeliveryError
+                tvMessage = sendHost.lastDeliveryError
                     ?? "配对失败。请确认手机和 TV 在同一局域网。"
             }
         }

@@ -6,6 +6,10 @@ import SwiftUI
 ///   若共享配置为空，这里提供「免登录快速连接」：手动 IP 即可，无需注册/登录。
 struct TVHomeView: View {
     @ObservedObject private var bridge = EmbyLANWriteBridge.shared
+    /// 4c-0T：待确认配对（TV 弹层数据源——「「XX 的 iPhone」请求配对」）。
+    @ObservedObject private var sendReceiver = SendToTVReceiver.shared
+    /// 4c-0T：配对窗口状态（码只在窗口里显示，不常驻首页）。
+    @ObservedObject private var pairing = PairingStore.shared
 
     var body: some View {
         Group {
@@ -13,6 +17,12 @@ struct TVHomeView: View {
                 TVLibraryScreen()
             } else {
                 TVQuickConnectScreen()
+            }
+        }
+        // 4c-0T 🔴 4：指纹确认弹层盖在首页/快速连接之上——遥控器「允许」才存钥。
+        .overlay {
+            if sendReceiver.pendingPairing != nil {
+                TVPairingConfirmOverlay()
             }
         }
     }
@@ -135,9 +145,9 @@ private struct TVLibraryScreen: View {
                     .font(.title3)
                     .foregroundStyle(.secondary)
             }
-            // G10（4c-0S）：配对码指示——TXT 不带码（防劫持），TV 屏幕是手机
-            // 手动配对（设置 → TV 增强）的唯一码来源。
-            if let code = pairing.code {
+            // 4c-0T 🔴 1：配对码只在「配对新手机」窗口（2 分钟）里显示，
+            // 不常驻 TV 首页；窗口外 /pair.json 一律拒绝。
+            if pairing.pairingWindowOpen, let code = pairing.code {
                 Text("· 配对码 \(code)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -149,6 +159,19 @@ private struct TVLibraryScreen: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            // 4c-0T：已配对手机列表 + 解除配对入口（🟡——phone 密钥不再只增不减）。
+            NavigationLink {
+                TVPairedPhonesScreen()
+            } label: {
+                Label("已配对手机", systemImage: "person.2")
+            }
+            // 4c-0T 🔴 1：配对窗口入口——开 2 分钟窗口并显示新码。
+            Button {
+                pairing.openPairingWindow()
+            } label: {
+                Label("配对新手机", systemImage: "plus.viewfinder")
+            }
+            .disabled(pairing.pairingWindowOpen)
             NavigationLink {
                 WriteLogView()
             } label: {

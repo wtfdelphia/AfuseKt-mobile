@@ -1,7 +1,17 @@
 import Foundation
 import CryptoKit
 
+#if canImport(UIKit)
+import UIKit
+#endif
+
 // MARK: - G10 配对码 + ECDH/HMAC 共享通道密钥（4c-0 安全重构）
+
+/// 已配对手机（TV 侧列表项；🟡 4c-0T：TV 端展示 + 解除配对入口）。
+struct PairedPhone: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+}
 
 /// PairingStore：6 位配对码 → Curve25519 ECDH → HKDF 共享密钥 → 逐载荷 HMAC。
 /// 安全模型（4c-0S 复审）：
@@ -15,6 +25,17 @@ import CryptoKit
 /// - 防重放：信封带 ts + 单调 seq（手机侧持久化）；TV 拒 ±窗口外 ts 与
 ///   ≤ 已见 seq（顺带解「旧载荷覆盖新载荷」）。
 /// - 零第三方依赖：CryptoKit（Curve25519/HKDF/SHA256，iOS/tvOS 13+）。
+///
+/// 4c-0T 配对握手加固（复审缺口收口）：
+/// - 配对窗口：TV 只在「配对新手机」后 2 分钟内接受 /pair.json；码只在
+///   窗口里显示，用即焊（成功即 regenerate + 关窗）——嗅探重放旧证明失效。
+/// - 不传码、传证明：手机发 phonePub + HMAC(K, "pair-phone"|…)，TV 用自己的
+///   码推 K 校验；TV 回 HMAC(K, "pair-tv"|…) 手机校验通过才存钥——码不上线。
+/// - TV 端指纹确认：SHA256(tvPub‖phonePub) 前 8 位双端同显，遥控器「允许」
+///   才存钥——挡主动中间人（离线穷举码伪造证明）。
+/// - 公钥固定：配对时 tvPub 与共享密钥一起存（per-TV）；只向 pub 一致的
+///   端点 POST——防伪服务同 id= 异 pub= 收不到手机明文 POST。
+/// - lastSeq / wrongCodeAttempts 持久化（TV 重启不再归零重放/重猜）。
 @MainActor
 final class PairingStore: ObservableObject {
     static let shared = PairingStore()
@@ -26,11 +47,25 @@ final class PairingStore: ObservableObject {
     private static let phoneIDStorageKey = "afusekt.pairing.phone.id"   // 手机身份
     private static let pairedTVsStorageKey = "afusekt.pairing.tv.list"  // 手机侧已配对 TV 列表
     private static let seqStorageKey = "afusekt.pairing.seq"            // 手机发送序号（持久化）
+    /// TV 侧已配对手机列表（🟡 4c-0T：TV 端展示 + 解除配对）。
+    private static let pairedPhonesStorageKey = "afusekt.pairing.phone.list"
+    /// TV 侧连续错证明计数（🟡 4c-0T：持久化，重启不归零）。
+    private static let wrongCodeAttemptsStorageKey = "afusekt.pairing.wrong"
+    /// 配对窗口时长（🔴 1：「配对新手机」后 2 分钟）。
+    private static let pairingWindowDuration: TimeInterval = 120
+
+    /// per-TV 固定公钥键（🟠：防伪服务同 id= 异 pub=）。
+    private static func tvPubStorageKey(_ tvID: String) -> String { "afusekt.pairing.tv.pub.\(tvID)" }
+    /// TV 侧 per-phone 最后接受 seq 键（🟠：持久化，TV 重启不重放旧全量）。
+    private static func phoneSeqStorageKey(_ phoneID: String) -> String { "afusekt.pairing.seq.\(phoneID)" }
+    /// TV 侧 per-phone 名称键（配对弹层「「XX 的 iPhone」」展示）。
+    private static func phoneNameStorageKey(_ phoneID: String) -> String { "afusekt.pairing.phone.name.\(phoneID)" }
+
     /// HKDF info 盐（版本化；升级即作废旧钥重协商）。
     private static let keySalt = "afusekt.pair.v2"
     /// Keychain service（SecretStore）。
     static let secretService = SecretStore.Service.pairing
-    /// 连续错码上限 → regenerate（防离线/在线暴力破解，复审项 2）。
+    /// 连续错证明上限 → regenerate（防离线/在线暴力破解，复审项 2）。
     static let maxWrongCodeAttempts = 5
 
     private static let tvPrivateKeyAccount = "tv.private"
@@ -42,10 +77,11 @@ final class PairingStore: ObservableObject {
     private let defaults: UserDefaults
     private let secret: SecretStore
 
-    /// 错码连续计数（TV 侧内存态；成功或 regenerate 归零）。
-    private var wrongCodeAttempts = 0
-    /// TV 侧 per-phone 最后接受 seq（防重放；内存态——TV 重启归零后由 ts 窗口兜底）。
-    private var phoneSeqs: [String: Int] = [:]
+    /// 错证明连续计数（TV 侧；🟡 持久化——重启不归零）。成功或 regenerate 归零。
+    private var wrongCodeAttempts: Int {
+        get { defaults.integer(forKey: Self.wrongCodeAttemptsStorageKey) }
+        set { defaults.set(newValue, forKey: Self.wrongCodeAttemptsStorageKey) }
+    }
     /// 手机侧 seq 缓存（与 UserDefaults 同步；懒加载）。
     private var seqCache: Int?
 
@@ -53,6 +89,15 @@ final class PairingStore: ObservableObject {
     @Published private(set) var code: String?
     /// 手机侧已配对 TV 的 tvID 列表（Keychain 存对应密钥）。
     @Published private(set) var pairedTVs: [String]
+    /// TV 侧已配对手机列表（🟡 4c-0T）。
+    @Published private(set) var pairedPhones: [PairedPhone]
+    /// TV 侧配对窗口是否打开（🔴 1：仅「配对新手机」后 2 分钟内接受 /pair.json；
+    /// 码只在窗口里显示，不常驻 TV 首页）。
+    @Published private(set) var pairingWindowOpen = false
+    /// 配对窗口到期时刻（nil = 关窗；TV 端 UI 可做倒计时）。
+    @Published private(set) var pairingWindowEndsAt: Date?
+    /// 关窗定时任务（openPairingWindow 调度；关窗/重开即 cancel）。
+    private var pairingWindowTask: Task<Void, Never>?
 
     init(defaults: UserDefaults? = nil, secret: SecretStore = .shared) {
         let store = defaults ?? UserDefaults(suiteName: EmbyLANWriteBridge.appGroupID) ?? .standard
@@ -64,6 +109,12 @@ final class PairingStore: ObservableObject {
             self.pairedTVs = decoded
         } else {
             self.pairedTVs = []
+        }
+        if let data = store.data(forKey: Self.pairedPhonesStorageKey),
+           let decoded = try? JSONDecoder().decode([PairedPhone].self, from: data) {
+            self.pairedPhones = decoded
+        } else {
+            self.pairedPhones = []
         }
     }
 
@@ -77,18 +128,32 @@ final class PairingStore: ObservableObject {
         secret.get(service: Self.secretService, account: tvKeyAccount(tvID))
     }
 
-    /// 存某 TV 的共享密钥 + 登记已配对列表（配对成功时调用）。
-    func storeTVKey(_ keyHex: String, for tvID: String) {
+    /// 存某 TV 的共享密钥 + 固定公钥 + 登记已配对列表（配对成功时调用）。
+    /// 公钥固定（🟠）：发送只向 pub 一致的端点 POST——伪服务同 id= 异 pub=
+    /// 也能收手机明文 POST、泄露 lines 里的服务器地址，固定后收不到。
+    func storeTVKey(_ keyHex: String, for tvID: String, publicKeyHex: String) {
         secret.set(keyHex, service: Self.secretService, account: tvKeyAccount(tvID))
+        pinPublicKey(publicKeyHex, for: tvID)
         if !pairedTVs.contains(tvID) {
             pairedTVs.append(tvID)
             persistPairedTVs()
         }
     }
 
+    /// 固定某 TV 的公钥（per-TV；UserDefaults——公钥非敏感字段）。
+    func pinPublicKey(_ publicKeyHex: String, for tvID: String) {
+        defaults.set(publicKeyHex, forKey: Self.tvPubStorageKey(tvID))
+    }
+
+    /// 某 TV 的固定公钥（未配对返回 nil）。
+    func pinnedPublicKeyForTV(_ tvID: String) -> String? {
+        defaults.string(forKey: Self.tvPubStorageKey(tvID))
+    }
+
     /// 解除某 TV 配对（密钥删除；列表移除）。
     func unpair(_ tvID: String) {
         secret.remove(service: Self.secretService, account: tvKeyAccount(tvID))
+        defaults.removeObject(forKey: Self.tvPubStorageKey(tvID))
         pairedTVs.removeAll { $0 == tvID }
         persistPairedTVs()
     }
@@ -97,6 +162,7 @@ final class PairingStore: ObservableObject {
     func clearAll() {
         for tvID in pairedTVs {
             secret.remove(service: Self.secretService, account: tvKeyAccount(tvID))
+            defaults.removeObject(forKey: Self.tvPubStorageKey(tvID))
         }
         pairedTVs = []
         persistPairedTVs()
@@ -115,11 +181,43 @@ final class PairingStore: ObservableObject {
     }
 
     /// TV 侧：某手机最后接受的 seq（未见过返回 0）。
-    func lastSeq(forPhone phoneID: String) -> Int { phoneSeqs[phoneID] ?? 0 }
+    /// 🟠 持久化 per-phoneID（UserDefaults）——TV 重启后不再出现 10 分钟内
+    /// 重放旧全量状态的窗口（原内存态 + tsWindow 600s 的缺口）。
+    func lastSeq(forPhone phoneID: String) -> Int {
+        defaults.integer(forKey: Self.phoneSeqStorageKey(phoneID))
+    }
 
-    /// TV 侧：记录接受的 seq（取 max——乱序到达不降档）。
+    /// TV 侧：记录接受的 seq（取 max——乱序到达不降档；持久化）。
     func noteSeq(_ seq: Int, forPhone phoneID: String) {
-        phoneSeqs[phoneID] = max(seq, phoneSeqs[phoneID] ?? 0)
+        let key = Self.phoneSeqStorageKey(phoneID)
+        defaults.set(max(seq, defaults.integer(forKey: key)), forKey: key)
+    }
+
+    // MARK: 配对窗口（🔴 1/2：TV 侧）
+
+    /// 打开配对窗口（TV「配对新手机」按钮）：regenerate 新码 + 开 2 分钟窗口。
+    /// 窗口内 /pair.json 才被接受；码只在窗口里显示，不常驻 TV 首页。
+    func openPairingWindow() {
+        regenerateCode()
+        pairingWindowOpen = true
+        let endsAt = Date().addingTimeInterval(Self.pairingWindowDuration)
+        pairingWindowEndsAt = endsAt
+        pairingWindowTask?.cancel()
+        pairingWindowTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.pairingWindowDuration * 1_000_000_000))
+            guard let self else { return }
+            // 双保险：窗口已被手动关闭或重开（endsAt 变化）→ 不误关新窗口。
+            guard self.pairingWindowEndsAt == endsAt else { return }
+            self.closePairingWindow()
+        }
+    }
+
+    /// 关闭配对窗口（幂等；定时任务取消）。配对成功也走这里（用即焊）。
+    func closePairingWindow() {
+        pairingWindowTask?.cancel()
+        pairingWindowTask = nil
+        pairingWindowOpen = false
+        pairingWindowEndsAt = nil
     }
 
     // MARK: TV 身份 + 配对码（复审项 1/2）
@@ -156,11 +254,23 @@ final class PairingStore: ObservableObject {
         }
     }
 
-    /// TV 侧：配对码校验 + 共享密钥推导（ECDH + HKDF）。
-    /// 码不符 → 计数 +1；达 `maxWrongCodeAttempts` → regenerate（在线猜码
-    /// 被限次）。返回 nil = 本次配对失败（码错 / 钥推导失败）。
-    func verifyCodeAndDerive(phonePublicKeyHex: String, code: String) -> String? {
-        guard code == self.code else {
+    /// TV 侧：校验配对证明（🔴 3——码不再上线）。用**当前配对码**推导 K，
+    /// 比对手机发来的 HMAC(K, "pair-phone"|phoneID|phonePub|tvPub)。
+    /// 攻击者拿到证明后离线穷举 10⁶ 个码也无用——TV 只认真码推出的 K；
+    /// 不符 → 错证明计数 +1（持久化）；达 `maxWrongCodeAttempts` → regenerate
+    /// （在线暴破限次；4c-0T 窗口 + 用即焊进一步压攻击面）。
+    /// 返回 K（hex）= 通过；nil = 失败。
+    func verifyPairProof(phoneID: String, phonePublicKeyHex: String, proof: String) -> String? {
+        guard let currentCode = code,
+              let keyHex = deriveSharedKey(privateAccount: Self.tvPrivateKeyAccount,
+                                           peerPublicKeyHex: phonePublicKeyHex,
+                                           code: currentCode) else { return nil }
+        let expected = Self.hmacHex(Self.pairProofMessage(prefix: "pair-phone",
+                                                          phoneID: phoneID,
+                                                          phonePublicKeyHex: phonePublicKeyHex,
+                                                          tvPublicKeyHex: tvPublicKeyHex ?? ""),
+                                    keyHex: keyHex)
+        guard !proof.isEmpty, expected == proof else {
             wrongCodeAttempts += 1
             if wrongCodeAttempts >= Self.maxWrongCodeAttempts {
                 regenerateCode()
@@ -168,9 +278,7 @@ final class PairingStore: ObservableObject {
             return nil
         }
         wrongCodeAttempts = 0
-        return deriveSharedKey(privateAccount: Self.tvPrivateKeyAccount,
-                               peerPublicKeyHex: phonePublicKeyHex,
-                               code: code)
+        return keyHex
     }
 
     /// TV 侧：某手机的共享密钥（未知手机返回 nil → 401 重新配对）。
@@ -178,9 +286,35 @@ final class PairingStore: ObservableObject {
         secret.get(service: Self.secretService, account: phoneKeyAccount(phoneID))
     }
 
-    /// TV 侧：存某手机的共享密钥（配对成功时调用）。
-    func rememberPhoneKey(_ keyHex: String, for phoneID: String) {
+    /// TV 侧：存某手机的共享密钥 + 名称 + 登记已配对列表（遥控器「允许」时
+    /// 调用；🟡 4c-0T——phone 密钥不再只增不减，TV 端可解除配对）。
+    func rememberPhone(_ phoneID: String, name: String, keyHex: String) {
         secret.set(keyHex, service: Self.secretService, account: phoneKeyAccount(phoneID))
+        defaults.set(name, forKey: Self.phoneNameStorageKey(phoneID))
+        if let index = pairedPhones.firstIndex(where: { $0.id == phoneID }) {
+            pairedPhones[index].name = name  // 重配对同名手机 → 刷新名称。
+        } else {
+            pairedPhones.append(PairedPhone(id: phoneID, name: name))
+        }
+        persistPairedPhones()
+    }
+
+    /// TV 侧：解除某手机配对（密钥 + 名称删除；列表移除）。
+    func removePairedPhone(_ phoneID: String) {
+        secret.remove(service: Self.secretService, account: phoneKeyAccount(phoneID))
+        defaults.removeObject(forKey: Self.phoneNameStorageKey(phoneID))
+        pairedPhones.removeAll { $0.id == phoneID }
+        persistPairedPhones()
+    }
+
+    /// 本设备展示名（配对弹层「「XX 的 iPhone」请求配对」的 XX；
+    /// Shared 双端：iOS/tvOS 均走 UIDevice.name，canImport 守卫兜底）。
+    var deviceDisplayName: String {
+        #if canImport(UIKit)
+        return UIDevice.current.name
+        #else
+        return ProcessInfo.processInfo.hostName
+        #endif
     }
 
     // MARK: 手机身份 + 配对推导
@@ -259,11 +393,57 @@ final class PairingStore: ObservableObject {
         return Self.hex(from: Data(mac))
     }
 
+    // MARK: 配对证明 + 指纹 + AEAD（4c-0T）
+
+    /// 证明消息（🔴 3）：`prefix|phoneID|phonePub|tvPub` 的 UTF-8 字节。
+    /// prefix = "pair-phone"（手机 → TV）/ "pair-tv"（TV → 手机）——双端
+    /// 各自用同一 K 校验对方证明；码只参与 HKDF 推导，不再上线。
+    nonisolated static func pairProofMessage(prefix: String,
+                                             phoneID: String,
+                                             phonePublicKeyHex: String,
+                                             tvPublicKeyHex: String) -> Data {
+        Data("\(prefix)|\(phoneID)|\(phonePublicKeyHex)|\(tvPublicKeyHex)".utf8)
+    }
+
+    /// 配对指纹（🔴 4）：SHA256(tvPub‖phonePub) 前 8 位 hex——TV 弹层与手机
+    /// 显示同一值供用户比对。主动中间人能离线穷举码伪造证明，只有这一步
+    /// 数字比对能挡住（无 PAKE 前提下最稳）。
+    nonisolated static func fingerprintHex(tvPublicKeyHex: String, phonePublicKeyHex: String) -> String {
+        let digest = SHA256.hash(data: Data("\(tvPublicKeyHex)\(phonePublicKeyHex)".utf8))
+        return String(hex(from: Data(digest)).prefix(8))
+    }
+
+    /// ChaChaPoly 封装载荷 body（🟠 可选 AEAD；key = 32B 共享密钥）：
+    /// wire = nonce(12B 随机) + tag(16B) + ciphertext（combined 布局）。
+    /// 失败返回 nil → 调用方退回明文 body（TV 端 openBody 失败同样退回——
+    /// 新旧互通）。nonisolated：纯函数免隔离诊断。
+    nonisolated static func sealBody(_ body: Data, keyHex: String) -> Data? {
+        guard let keyData = Self.dataFromHex(keyHex), keyData.count == 32 else { return nil }
+        var nonceData = Data(capacity: 12)
+        for _ in 0..<12 { nonceData.append(UInt8.random(in: 0...255)) }
+        guard let nonce = ChaChaPoly.Nonce(data: nonceData),
+              let sealed = try? ChaChaPoly.seal(body, using: SymmetricKey(data: keyData), nonce: nonce) else { return nil }
+        return sealed.combined
+    }
+
+    /// ChaChaPoly 开装载荷 body；失败（明文旧 body / 钥不符）返回 nil →
+    /// 调用方用原 body 继续（HMAC 验签兜底）。
+    nonisolated static func openBody(_ wire: Data, keyHex: String) -> Data? {
+        guard let keyData = Self.dataFromHex(keyHex), keyData.count == 32 else { return nil }
+        return try? ChaChaPoly.open(wire, using: SymmetricKey(data: keyData))
+    }
+
     // MARK: 内部
 
     private func persistPairedTVs() {
         if let data = try? JSONEncoder().encode(pairedTVs) {
             defaults.set(data, forKey: Self.pairedTVsStorageKey)
+        }
+    }
+
+    private func persistPairedPhones() {
+        if let data = try? JSONEncoder().encode(pairedPhones) {
+            defaults.set(data, forKey: Self.pairedPhonesStorageKey)
         }
     }
 

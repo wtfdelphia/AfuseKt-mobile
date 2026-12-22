@@ -10,6 +10,10 @@ import Network
 /// - 安全链：配对码手机手动输入（错 N 次 regenerate）→ ECDH + HKDF per-phone
 ///   密钥 → 整包 body 字节 HMAC（X-Afusekt-Sig 头）→ 信封 ts ±窗口 + 单调 seq
 ///   防重放 → 未知手机/错签 401（手机提示重新配对 + 走播放列表兜底）。
+/// - 4c-0T 握手加固：配对只在「配对新手机」2 分钟窗口内受理；码不上线、
+///   传 HMAC 证明（双端各自校验）；TV 指纹弹层遥控器「允许」才存钥（挡
+///   主动中间人）；payload body ChaChaPoly AEAD（phoneID 走 X-Afusekt-Phone
+///   头先路由密钥）；lastSeq per-phoneID 持久化（TV 重启不重放旧全量）。
 /// - TVHomeView 顶部「来自手机」横排数据源（接收即显示，点按进详情）。
 @MainActor
 final class SendToTVReceiver: ObservableObject {
@@ -19,6 +23,9 @@ final class SendToTVReceiver: ObservableObject {
     @Published private(set) var isConnecting = false
     /// 手机发来的条目（手机 POST 全量覆盖；保持原序）。
     @Published private(set) var received: [SendPayload] = []
+    /// 待确认配对（🔴 4：TV 弹层「「XX 的 iPhone」请求配对，指纹 XXXX」；
+    /// 遥控器「允许」→ confirmPendingPairing(allowed: true) 存钥回应）。
+    @Published private(set) var pendingPairing: PendingPairing?
 
     private var listener: NWListener?
     /// 空闲超时计时器（键 = ObjectIdentifier(connection)）：只连不发的连接
@@ -26,6 +33,28 @@ final class SendToTVReceiver: ObservableObject {
     private var idleTimers: [ObjectIdentifier: DispatchWorkItem] = [:]
     /// 空闲超时时长（秒）。
     private static let idleTimeout: TimeInterval = 60
+    /// 待确认配对完整会话（弹层只展示 name/fingerprint；confirm 时取钥与
+    /// 连接回应）。新配对请求到达 → 覆盖旧会话（旧连接由手机超时收尾）。
+    private var pendingSession: PendingSession?
+
+    /// 待确认配对（弹层展示字段）。
+    struct PendingPairing {
+        var phoneID: String
+        var phoneName: String
+        /// SHA256(tvPub‖phonePub) 前 8 位 hex（双端同显供比对）。
+        var fingerprint: String
+    }
+
+    /// 待确认配对完整会话（内部）。
+    private struct PendingSession {
+        var phoneID: String
+        var phoneName: String
+        var phonePublicKeyHex: String
+        var tvPublicKeyHex: String
+        /// TV 已推导的共享密钥 K（hex）——「允许」时存钥 + 回 tvProof。
+        var keyHex: String
+        var connection: NWConnection
+    }
 
     func start() {
         guard listener == nil else { return }
@@ -136,6 +165,8 @@ final class SendToTVReceiver: ObservableObject {
         var path: String
         var contentLength: Int
         var signature: String?
+        /// 手机身份头（4c-0T：AEAD body 需先按 phoneID 路由密钥再解密）。
+        var phoneIDHeader: String?
         var body: Data
     }
 
@@ -155,6 +186,7 @@ final class SendToTVReceiver: ObservableObject {
         guard parts.count >= 2 else { return nil }
         var contentLength = 0
         var signature: String?
+        var phoneIDHeader: String?
         for line in lines.dropFirst() {
             let lowered = line.lowercased()
             if lowered.hasPrefix("content-length:") {
@@ -163,6 +195,9 @@ final class SendToTVReceiver: ObservableObject {
                 contentLength = Int(value) ?? -1
             } else if lowered.hasPrefix("x-afusekt-sig:") {
                 signature = line.dropFirst("x-afusekt-sig:".count)
+                    .trimmingCharacters(in: .whitespaces)
+            } else if lowered.hasPrefix("x-afusekt-phone:") {
+                phoneIDHeader = line.dropFirst("x-afusekt-phone:".count)
                     .trimmingCharacters(in: .whitespaces)
             }
         }
@@ -173,6 +208,7 @@ final class SendToTVReceiver: ObservableObject {
                              path: String(parts[1]),
                              contentLength: contentLength,
                              signature: signature,
+                             phoneIDHeader: phoneIDHeader,
                              body: buffer.subdata(in: bodyStart..<(bodyStart + contentLength)))
     }
 
@@ -198,28 +234,38 @@ final class SendToTVReceiver: ObservableObject {
         }
     }
 
-    /// /payload.json 处理：解码 → per-phone 密钥路由 → 整包 HMAC 验签 →
-    /// ts 窗口 + 单调 seq 防重放 → 应用。状态码语义（复审项 6）：
-    /// 401 = 未知手机 / 错签（手机提示重新配对）；400 = 时钟偏差 / 解析失败；
-    /// 200 = 应用（含重放幂等 no-op）。
+    /// /payload.json 处理：phoneID 头路由 → AEAD 解密 → per-phone 密钥 →
+    /// 整包 HMAC 验签（明文 body 字节）→ ts 窗口 + 单调 seq 防重放 → 应用。
+    /// 状态码语义（复审项 6）：401 = 未知手机 / 错签（手机提示重新配对）；
+    /// 400 = 时钟偏差 / 解析失败；200 = 应用（含重放幂等 no-op）。
     private func respondPayload(_ request: ParsedRequest, connection: NWConnection) {
-        guard let list = SendToTVService.decode(request.body) else {
+        // ① body 解密：有 X-Afusekt-Phone 头（新手机）→ 按头路由密钥先做
+        //    AEAD 解密（信封 phoneID 解密前读不到）；无头（旧明文 body）→
+        //    直接解码，phoneID 退回信封字段。
+        var phoneID = request.phoneIDHeader ?? ""
+        var plainBody = request.body
+        if !phoneID.isEmpty, let headerKeyHex = PairingStore.shared.keyForPhone(phoneID) {
+            plainBody = PairingStore.openBody(request.body, keyHex: headerKeyHex) ?? request.body
+        }
+        guard let list = SendToTVService.decode(plainBody) else {
             sendResponse(connection, status: 400, body: reasonJSON("decode"))
             return
         }
-        // ① per-phone 密钥路由（复审项 7：未知手机 → 401 重新配对）。
-        guard let phoneID = list.phoneID, !phoneID.isEmpty,
+        // ② per-phone 密钥路由（复审项 7：未知手机 → 401 重新配对）。
+        if phoneID.isEmpty { phoneID = list.phoneID ?? "" }
+        guard !phoneID.isEmpty,
               let keyHex = PairingStore.shared.keyForPhone(phoneID) else {
             sendResponse(connection, status: 401, body: reasonJSON("unknown-phone"))
             return
         }
-        // ② 签名算在原始 body 字节上（复审项 4——不依赖重编码确定性）。
+        // ③ 签名算在明文 body 字节上（复审项 4——不依赖重编码确定性）。
         guard let signature = request.signature,
-              PairingStore.hmacHex(request.body, keyHex: keyHex) == signature else {
+              PairingStore.hmacHex(plainBody, keyHex: keyHex) == signature else {
             sendResponse(connection, status: 401, body: reasonJSON("signature"))
             return
         }
-        // ③ ts 窗口 + 单调 seq（复审项 5 防重放；旧载荷不再覆盖新载荷）。
+        // ④ ts 窗口 + 单调 seq（复审项 5 防重放；旧载荷不再覆盖新载荷；
+        //    🟠 lastSeq per-phoneID 持久化——TV 重启不再 10 分钟内重放旧全量）。
         guard let ts = list.ts,
               abs(ts - Date().timeIntervalSince1970) <= SendToTVService.tsWindow else {
             sendResponse(connection, status: 400, body: reasonJSON("clock"))
@@ -236,22 +282,84 @@ final class SendToTVReceiver: ObservableObject {
         sendResponse(connection, status: 200, body: reasonJSON(nil))
     }
 
-    /// /pair.json 处理：码校验（错 N 次 regenerate，复审项 2）→ ECDH + HKDF
-    /// 推导共享密钥 → per-phone 存钥 → 200。码错 → 400 reason "code"。
+    /// /pair.json 处理（4c-0T 握手）：
+    /// ① 配对窗口——仅「配对新手机」后 2 分钟内受理（🔴 1）；
+    /// ② TV 公钥自检——手机声明的 tvPub 必须等于本机 pub（TXT 伪服务防线）；
+    /// ③ 证明校验——用**当前码**推 K 比对 HMAC（码不上线；错证明计数 +1，
+    ///    达上限 regenerate，🔴 3 + 暴破限次）；
+    /// ④ 指纹弹层——TVHomeView 显示「「XX 的 iPhone」请求配对，指纹 XXXX」，
+    ///    遥控器「允许」→ confirmPendingPairing(allowed: true) 存钥 + 回
+    ///    tvProof（🔴 4，挡主动中间人）。连接挂起等确认（手机侧 150s 超时）。
     private func respondPairing(_ request: ParsedRequest, connection: NWConnection) {
         guard let pair = try? JSONDecoder().decode(PairRequest.self, from: request.body),
               !pair.phoneID.isEmpty,
-              !pair.phonePublicKey.isEmpty else {
+              !pair.phonePublicKey.isEmpty,
+              !pair.proof.isEmpty else {
             sendResponse(connection, status: 400, body: reasonJSON("decode"))
             return
         }
-        guard let keyHex = PairingStore.shared.verifyCodeAndDerive(phonePublicKeyHex: pair.phonePublicKey,
-                                                                   code: pair.code) else {
-            sendResponse(connection, status: 400, body: reasonJSON("code"))
+        // ① 配对窗口（🔴 1）。
+        guard PairingStore.shared.pairingWindowOpen else {
+            sendResponse(connection, status: 400, body: reasonJSON("window"))
             return
         }
-        PairingStore.shared.rememberPhoneKey(keyHex, for: pair.phoneID)
-        sendResponse(connection, status: 200, body: reasonJSON(nil))
+        // ② TV 公钥自检。
+        guard pair.tvPublicKey == (PairingStore.shared.tvPublicKeyHex ?? "") else {
+            sendResponse(connection, status: 400, body: reasonJSON("pub"))
+            return
+        }
+        // ③ 证明校验（K 由当前码推导；错证明计数 +1 持久化）。
+        guard let keyHex = PairingStore.shared.verifyPairProof(phoneID: pair.phoneID,
+                                                               phonePublicKeyHex: pair.phonePublicKey,
+                                                               proof: pair.proof) else {
+            sendResponse(connection, status: 400, body: reasonJSON("proof"))
+            return
+        }
+        // ④ 指纹弹层挂起——等遥控器确认（不在此回包）。
+        let phoneName = pair.phoneName.isEmpty ? "iPhone" : pair.phoneName
+        pendingSession = PendingSession(phoneID: pair.phoneID,
+                                        phoneName: phoneName,
+                                        phonePublicKeyHex: pair.phonePublicKey,
+                                        tvPublicKeyHex: pair.tvPublicKey,
+                                        keyHex: keyHex,
+                                        connection: connection)
+        pendingPairing = PendingPairing(phoneID: pair.phoneID,
+                                        phoneName: phoneName,
+                                        fingerprint: PairingStore.fingerprintHex(
+                                            tvPublicKeyHex: pair.tvPublicKey,
+                                            phonePublicKeyHex: pair.phonePublicKey))
+    }
+
+    /// 遥控器确认待配对（🔴 4：TVHomeView 弹层按钮）。
+    /// allowed：存 per-phone 密钥 + 名称 → 用即焊（regenerate + 关窗，🔴 2）
+    /// → 回 200 + tvProof（手机校验通过才存钥）。denied：回 400 "cancelled"。
+    func confirmPendingPairing(allowed: Bool) {
+        guard let session = pendingSession else { return }
+        pendingSession = nil
+        pendingPairing = nil
+        if allowed {
+            PairingStore.shared.rememberPhone(session.phoneID,
+                                              name: session.phoneName,
+                                              keyHex: session.keyHex)
+            // 码用即焊：成功一次即 regenerate + 关闭窗口（🔴 2）。
+            PairingStore.shared.regenerateCode()
+            PairingStore.shared.closePairingWindow()
+            let tvProof = PairingStore.hmacHex(
+                PairingStore.pairProofMessage(prefix: "pair-tv",
+                                              phoneID: session.phoneID,
+                                              phonePublicKeyHex: session.phonePublicKeyHex,
+                                              tvPublicKeyHex: session.tvPublicKeyHex),
+                keyHex: session.keyHex)
+            sendResponse(session.connection, status: 200,
+                         body: pairResponseJSON(tvProof: tvProof))
+        } else {
+            sendResponse(session.connection, status: 400, body: reasonJSON("cancelled"))
+        }
+    }
+
+    /// 配对成功应答：{"ok":true,"tvProof":"…"}。
+    private func pairResponseJSON(tvProof: String) -> Data {
+        Data("{\"ok\":true,\"tvProof\":\"\(tvProof)\"}".utf8)
     }
 
     private func reasonJSON(_ reason: String?) -> Data {

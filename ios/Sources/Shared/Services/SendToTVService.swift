@@ -17,6 +17,8 @@ struct SendPayload: Codable, Identifiable, Equatable {
 /// 载荷容器（HTTP 端点 JSON：{items:[…]}）。
 /// 4c-0S 信封字段（复审项 5 防重放 + 复审项 7 per-phone 密钥路由）：
 /// 签名算在整包 body 字节上（X-Afusekt-Sig 头），信封字段随包受签。
+/// 4c-0T：body 经 ChaChaPoly AEAD 封装（🟠 可选项）——phoneID 同时走
+/// `X-Afusekt-Phone` 头，TV 先按头路由密钥再解密 body。
 struct SendPayloadList: Codable {
     var items: [SendPayload]
     /// G10：最近一次控制载荷（栏目 / 字体 / 线路）——TV 端幂等应用；
@@ -30,20 +32,31 @@ struct SendPayloadList: Codable {
     var seq: Int? = nil
 }
 
-// MARK: G10 配对握手（4c-0S；/pair.json，无签名——密钥尚未建立）
+// MARK: G10 配对握手（4c-0S + 4c-0T 加固；/pair.json，无签名——密钥尚未建立）
 
-/// 配对请求：手机 → TV（码 = 手机手动输入 TV 屏幕显示的 6 位码）。
+/// 配对请求（4c-0T：**不传码、传证明**）。码只参与双端 K = ECDH + HKDF
+/// (salt: 码) 推导，不上线——嗅探重放旧请求（含旧码）在 TV regenerate 后
+/// 即失效；TV 只在「配对新手机」2 分钟窗口内接受本请求。
 struct PairRequest: Codable {
     var phoneID: String
+    /// 手机展示名（TV 弹层「「XX 的 iPhone」请求配对」）。
+    var phoneName: String
     /// 手机 Curve25519 公钥（hex；TV 私钥 ECDH 得共享秘密）。
     var phonePublicKey: String
-    var code: String
+    /// 手机声明的对端（TV）公钥——TV 自检与本机 pub 一致（TXT 伪服务防线）。
+    var tvPublicKey: String
+    /// HMAC(K, "pair-phone"|phoneID|phonePub|tvPub)——TV 用自己的码推 K 校验。
+    var proof: String
 }
 
-/// 配对应答：{ok, reason?}（reason: code / decode）。
+/// 配对应答（4c-0T）：{ok, reason?, tvProof?}。
+/// reason: window（窗口未开）/ proof（证明不符）/ decode / pub / cancelled。
+/// tvProof = HMAC(K, "pair-tv"|…)——TV 遥控器「允许」后随 200 回传，
+/// 手机校验通过才存钥（🔴 3 双向证明）。
 struct PairResponse: Codable {
     var ok: Bool
     var reason: String? = nil
+    var tvProof: String? = nil
 }
 
 // MARK: - G10 TV 控制通道（栏目 / 字体 / 线路）
@@ -278,6 +291,9 @@ enum SendToTVService {
     static let pairPath = "/pair.json"
     /// 签名头：HMAC-SHA256（整包 body 字节, per-TV 密钥）hex（复审项 4）。
     static let signatureHeader = "X-Afusekt-Sig"
+    /// 手机身份头（4c-0T）：AEAD body 内 phoneID 需先解密才能读，TV 按头
+    /// 先路由 per-phone 密钥再解密（明文旧 body 兼容走信封字段）。
+    static let phoneHeader = "X-Afusekt-Phone"
     /// 信封 ts 容差窗口（秒；±600s 吸收手机/TV 时钟漂移）。
     static let tsWindow: TimeInterval = 600
 
@@ -304,35 +320,65 @@ enum SendToTVService {
     }
 }
 
-/// 递送结果（postEnvelope 首应答产物；errorText 为人话文案——复审项 6）。
+/// 递送结果（postEnvelope 聚合产物；errorText 为人话文案——复审项 6）。
+/// cancelled（4c-0T 🟡）：本任务被更新一次发送 cancel（Y1 在途任务替换）——
+/// 后一次全量载荷已含前一次，调用方**不走播放列表兜底**（免重复写入）。
 struct DeliveryOutcome {
     var delivered: Bool
     var errorText: String?
+    var cancelled: Bool = false
 }
 
-/// 首应答定胜负盒：多台已配对 TV 并发 POST，首个应答结束 await，后续完成
-/// 忽略。class 盒 + NSLock——dataTask 完成回调跑在后台线程，跨线程写回。
-private final class FirstResultBox {
+/// 多 TV 应答聚合盒（4c-0T 🟡）：等**全部**目标应答再定胜负——任一台 200
+/// 即算送达（原首应答定胜负：一台快 401 会盖住另一台 200 → 误走兜底）；
+/// 全部 cancelled → cancelled（连续快速发送被新载荷取代）。
+/// class 盒 + NSLock——dataTask 完成回调跑在后台线程，跨线程写回；
+/// `@unchecked Sendable` 修 CI 告警（NSLock 已护全部可变状态）。
+private final class DeliveryResultBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var done = false
+    private let expectedCount: Int
+    private var completedCount = 0
+    private var outcomes: [DeliveryOutcome] = []
+
+    init(expectedCount: Int) {
+        self.expectedCount = expectedCount
+    }
 
     func complete(_ outcome: DeliveryOutcome,
                   continuation: CheckedContinuation<DeliveryOutcome, Never>) {
         lock.lock()
-        if done {
+        completedCount += 1
+        outcomes.append(outcome)
+        guard completedCount >= expectedCount else {
             lock.unlock()
             return
         }
-        done = true
+        let all = outcomes
         lock.unlock()
-        continuation.resume(returning: outcome)
+        continuation.resume(returning: Self.aggregate(all))
+    }
+
+    /// 聚合：任一 delivered → 该结果；全 cancelled → cancelled；否则取最后
+    /// 一个非 cancelled 错误（人话文案优先）。
+    private static func aggregate(_ outcomes: [DeliveryOutcome]) -> DeliveryOutcome {
+        if let hit = outcomes.first(where: { $0.delivered }) {
+            return hit
+        }
+        if outcomes.allSatisfy({ $0.cancelled }) {
+            return DeliveryOutcome(delivered: false, errorText: nil, cancelled: true)
+        }
+        return outcomes.last(where: { !$0.cancelled })
+            ?? outcomes.last
+            ?? DeliveryOutcome(delivered: false, errorText: "TV 应答失败，请重试。")
     }
 }
 
 // MARK: - 发送端（iOS 主用；NWBrowser/NWConnection 双端可编译）
 
 /// 已发现 TV 端点（TXT 身份 + 解析后的 host/port）。
-struct DiscoveredTV {
+/// Identifiable（id = tvID）：SettingsView 多 TV 选择列表用。
+struct DiscoveredTV: Identifiable, Equatable {
+    var id: String { tvID }
     var tvID: String
     var publicKeyHex: String
     var host: NWEndpoint.Host
@@ -341,11 +387,16 @@ struct DiscoveredTV {
 
 /// 发送端（4c-0 反转 + 4c-0S 安全重构）：
 /// - NWBrowser 发现 TV 的 `_afusekt-tv._tcp` 广播（TXT `id=`/`pub=`）；
-/// - 配对：手机手动输码 → POST /pair.json（ECDH + HKDF 派生 per-TV 密钥）；
+/// - 配对：手机手动输码 → POST /pair.json（**不传码传证明**，4c-0T）——
+///   TV 2 分钟窗口内校验证明 + 指纹弹层遥控器确认 → 双端 ECDH + HKDF 派生
+///   per-TV 密钥（tvPub 一并固定）；多台已发现 TV 由用户选择配对哪一台；
 /// - 发送：只向「已发现 ∧ 已配对」的 TV POST 全量载荷（信封 phoneID/ts/seq，
-///   整包 body HMAC 入 X-Afusekt-Sig 头）——手机切后台不再影响 TV 收数；
+///   整包 body HMAC 入 X-Afusekt-Sig 头 + ChaChaPoly AEAD 封装）——手机切
+///   后台不再影响 TV 收数；只向固定公钥一致的端点 POST（防伪服务）；
 /// - 应答驱动（复审项 6）：TV 401/400 → 返回 false + lastDeliveryError
 ///   → 调用方走兜底写 Emby 播放列表「来自 iPhone」并提示原因；
+///   多 TV 时任一台 200 即算送达（4c-0T 🟡）；全被新发送取代 →
+///   lastDeliveryCancelled（调用方免兜底重复写入，🟡）；
 /// - Y1：按 endpoint 存在途 POST 任务——新发送先 cancel 旧任务；
 /// - Y2：多手机并发 → TV 端 received last-write-wins（seq per-phone 各自单调）。
 @MainActor
@@ -359,6 +410,15 @@ final class SendToTVHost: ObservableObject {
     @Published private(set) var lastControl: TVControlPayload?
     /// 最近一次递送失败原因（人话文案；UI 提示——复审项 6）。nil = 无错误。
     @Published private(set) var lastDeliveryError: String?
+    /// 最近一次递送被更新发送取代（全部在途任务 URLError.cancelled——
+    /// 4c-0T 🟡：后一次全量载荷已含前一次，调用方跳过播放列表兜底）。
+    @Published private(set) var lastDeliveryCancelled = false
+    /// 已发现且解析完成的 TV 列表（按 tvID 排序；🔴 5：配对目标由用户选择，
+    /// 不再取 discovered.first）。
+    @Published private(set) var discoveredTVs: [DiscoveredTV] = []
+    /// 配对握手中的指纹（🔴 4：手机显示与 TV 弹层同一值——SHA256(tvPub‖phonePub)
+    /// 前 8 位；用户在 TV 遥控器按「允许」前比对）。nil = 非配对中。
+    @Published private(set) var pendingPairFingerprint: String?
 
     private var browser: NWBrowser?
     /// browser .failed 重启调度中（防紧循环）。
@@ -426,24 +486,41 @@ final class SendToTVHost: ObservableObject {
         newBrowser.start(queue: .main)
     }
 
-    // MARK: 配对（复审项 1/2/7：手动输码 + per-TV 密钥）
+    // MARK: 配对（4c-0T：证明握手 + 指纹确认 + 多 TV 用户选择）
 
-    /// 与首台已发现 TV 配对：POST /pair.json（手机公钥 + 码）→ 双端各自
-    /// ECDH + HKDF 推导同一密钥 → 手机按 tvID 存钥。返回是否成功
-    /// （失败原因入 lastDeliveryError）。
-    func pairWithFirstDiscoveredTV(code: String) async -> Bool {
+    /// 与指定已发现 TV 配对（🔴 5：目标由调用方选择，不取 discovered.first）：
+    /// 手机本地推导 K = ECDH(phonePriv, tvPub) + HKDF(salt: 码) → 发
+    /// phonePub + HMAC(K, "pair-phone"|…)（码不上线）→ TV 窗口内校验证明、
+    /// 指纹弹层遥控器「允许」→ 回 tvProof → 手机校验通过才按 tvID 存钥 +
+    /// 固定公钥。返回是否成功（失败原因入 lastDeliveryError）。
+    ///
+    /// TV 弹层等待遥控器确认可能较久：timeoutInterval 放宽到 150s。
+    func pair(tv: DiscoveredTV, code: String) async -> Bool {
         start()
-        guard let (_, tv) = firstDiscovered() else {
-            lastDeliveryError = "未发现 TV。请确认手机和 TV 在同一局域网，TV 已打开。"
-            return false
-        }
         guard let phonePublicKey = PairingStore.shared.phonePublicKeyHex else {
             lastDeliveryError = "配对密钥生成失败，请重试。"
             return false
         }
-        let pairRequest = PairRequest(phoneID: PairingStore.shared.phoneID,
+        // 手机侧先推导 K（TV 公钥来自 TXT pub=）——证明与 tvProof 校验都用它。
+        guard let keyHex = PairingStore.shared.derivePairKey(tvPublicKeyHex: tv.publicKeyHex, code: code) else {
+            lastDeliveryError = "配对密钥推导失败，请重试。"
+            return false
+        }
+        let phoneID = PairingStore.shared.phoneID
+        // 🔴 4：手机侧先亮指纹——与 TV 弹层同值，遥控器按「允许」前比对。
+        pendingPairFingerprint = PairingStore.fingerprintHex(tvPublicKeyHex: tv.publicKeyHex,
+                                                             phonePublicKeyHex: phonePublicKey)
+        defer { pendingPairFingerprint = nil }
+        let pairRequest = PairRequest(phoneID: phoneID,
+                                      phoneName: PairingStore.shared.deviceDisplayName,
                                       phonePublicKey: phonePublicKey,
-                                      code: code)
+                                      tvPublicKey: tv.publicKeyHex,
+                                      proof: PairingStore.hmacHex(
+                                        PairingStore.pairProofMessage(prefix: "pair-phone",
+                                                                      phoneID: phoneID,
+                                                                      phonePublicKeyHex: phonePublicKey,
+                                                                      tvPublicKeyHex: tv.publicKeyHex),
+                                        keyHex: keyHex))
         guard let url = SendToTVService.endpointURL(host: tv.host, port: tv.port,
                                                     path: SendToTVService.pairPath),
               let body = try? JSONEncoder().encode(pairRequest) else {
@@ -453,6 +530,8 @@ final class SendToTVHost: ObservableObject {
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // TV 挂起等遥控器确认（指纹弹层）——默认 60s 超时不够。
+        urlRequest.timeoutInterval = 150
         urlRequest.httpBody = body
 
         do {
@@ -460,22 +539,44 @@ final class SendToTVHost: ObservableObject {
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
             let decoded = try? JSONDecoder().decode(PairResponse.self, from: data)
             guard statusCode == 200, let pairResponse = decoded, pairResponse.ok else {
-                lastDeliveryError = (decoded?.reason == "code")
-                    ? "配对码不匹配，请核对 TV 首页显示的 6 位配对码。"
-                    : "配对失败。请确认手机和 TV 在同一局域网。"
+                lastDeliveryError = Self.pairFailureMessage(decoded?.reason)
                 return false
             }
-            // 手机侧推导同一密钥（TV 公钥来自 TXT pub=）并按 tvID 存。
-            guard let keyHex = PairingStore.shared.derivePairKey(tvPublicKeyHex: tv.publicKeyHex, code: code) else {
-                lastDeliveryError = "配对密钥推导失败，请重试。"
+            // 🔴 3 双向证明：TV 的 tvProof 校验通过才存钥。
+            let expectedTVProof = PairingStore.hmacHex(
+                PairingStore.pairProofMessage(prefix: "pair-tv",
+                                              phoneID: phoneID,
+                                              phonePublicKeyHex: phonePublicKey,
+                                              tvPublicKeyHex: tv.publicKeyHex),
+                keyHex: keyHex)
+            guard pairResponse.tvProof == expectedTVProof else {
+                lastDeliveryError = "TV 证明校验失败，请在 TV 上核对指纹后重试。"
                 return false
             }
-            PairingStore.shared.storeTVKey(keyHex, for: tv.tvID)
+            // 手机侧按 tvID 存钥 + 固定公钥（🟠 per-TV 公钥固定）。
+            PairingStore.shared.storeTVKey(keyHex, for: tv.tvID, publicKeyHex: tv.publicKeyHex)
             lastDeliveryError = nil
+            lastDeliveryCancelled = false
             return true
         } catch {
             lastDeliveryError = "配对失败。请确认手机和 TV 在同一局域网。"
             return false
+        }
+    }
+
+    /// 配对失败原因 → 人话文案（TV reason 语义见 PairResponse）。
+    private static func pairFailureMessage(_ reason: String?) -> String {
+        switch reason {
+        case "window":
+            return "TV 配对窗口未开——请先在 TV 上点「配对新手机」（2 分钟内有效）。"
+        case "proof":
+            return "配对证明校验失败，请核对 TV 上显示的 6 位配对码。"
+        case "cancelled":
+            return "已在 TV 上取消配对。"
+        case "pub":
+            return "TV 公钥不一致，请重新发现 TV 后再配对。"
+        default:
+            return "配对失败。请确认手机和 TV 在同一局域网。"
         }
     }
 
@@ -517,13 +618,10 @@ final class SendToTVHost: ObservableObject {
         }
     }
 
-    private func firstDiscovered() -> (NWEndpoint, DiscoveredTV)? {
-        discovered.first.map { (key: $0.key, value: $0.value) }
-    }
-
     /// 组装信封（phoneID/ts/seq + 队列/control 副本）→ 每目标 TV 用自己的
-    /// 密钥对同一 body 字节签名 → 并发 POST；首个应答定结果（多 TV 时其余
-    /// 应答忽略——Y1：每端点旧在途任务先 cancel）。
+    /// 密钥对同一 body 字节签名 + ChaChaPoly AEAD 封装（🟠）→ 并发 POST；
+    /// **全部**应答聚合定结果——任一台 200 即送达（4c-0T 🟡）；全被新发送
+    /// 取代 → cancelled（Y1：每端点旧在途任务先 cancel）。
     private func postEnvelope() async -> Bool {
         let list = SendPayloadList(items: queue,
                                    control: lastControl,
@@ -534,6 +632,14 @@ final class SendToTVHost: ObservableObject {
 
         var targets: [(endpoint: NWEndpoint, url: URL, keyHex: String)] = []
         for (endpoint, tv) in pairedTargets() {
+            // 🟠 公钥固定：只向 pub 与配对时一致的端点 POST——伪服务同 id=
+            // 异 pub= 收不到手机明文 POST（也泄露不了 lines 里的服务器地址）。
+            // 旧配对未固定 pub → 以当前发现值补固定（自愈一次）。
+            let pinned = PairingStore.shared.pinnedPublicKeyForTV(tv.tvID)
+            if let pinned, pinned != tv.publicKeyHex { continue }
+            if pinned == nil {
+                PairingStore.shared.pinPublicKey(tv.publicKeyHex, for: tv.tvID)
+            }
             guard let keyHex = PairingStore.shared.keyForTV(tv.tvID),
                   let url = SendToTVService.endpointURL(host: tv.host, port: tv.port,
                                                         path: SendToTVService.payloadPath) else { continue }
@@ -542,14 +648,17 @@ final class SendToTVHost: ObservableObject {
         guard !targets.isEmpty else { return false }
 
         let outcome: DeliveryOutcome = await withCheckedContinuation { continuation in
-            let box = FirstResultBox()
+            let box = DeliveryResultBox(expectedCount: targets.count)
             for target in targets {
                 var request = URLRequest(url: target.url)
                 request.httpMethod = "POST"
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.setValue(PairingStore.shared.phoneID,
+                                 forHTTPHeaderField: SendToTVService.phoneHeader)
                 request.setValue(PairingStore.hmacHex(body, keyHex: target.keyHex),
                                  forHTTPHeaderField: SendToTVService.signatureHeader)
-                request.httpBody = body
+                // 🟠 AEAD：每目标用自己的密钥封 body（签名仍算明文 body 字节）。
+                request.httpBody = PairingStore.sealBody(body, keyHex: target.keyHex) ?? body
                 // Y1：同端点旧在途任务先 cancel——旧响应后到不覆盖新载荷。
                 inflightTasks[target.endpoint]?.cancel()
                 let task = URLSession.shared.dataTask(with: request) { _, response, error in
@@ -561,13 +670,18 @@ final class SendToTVHost: ObservableObject {
             }
         }
         lastDeliveryError = outcome.errorText
+        lastDeliveryCancelled = outcome.cancelled
         return outcome.delivered
     }
 
     /// HTTP 应答 → 递送结果（复审项 6：200 送达；401 配对失效；400 时钟/解析；
-    /// 传输错误单列）。nonisolated：dataTask 完成回调跑在后台线程（非隔离
-    /// 上下文），纯函数免隔离诊断。
+    /// 传输错误单列；URLError.cancelled 单列 cancelled——连续快速发送时旧
+    /// 任务被新任务 cancel，调用方据此跳过播放列表兜底，4c-0T 🟡）。
+    /// nonisolated：dataTask 完成回调跑在后台线程（非隔离上下文），纯函数免隔离诊断。
     private nonisolated static func deliveryOutcome(response: URLResponse?, error: Error?) -> DeliveryOutcome {
+        if let urlError = error as? URLError, urlError.code == .cancelled {
+            return DeliveryOutcome(delivered: false, errorText: nil, cancelled: true)
+        }
         guard error == nil, let http = response as? HTTPURLResponse else {
             return DeliveryOutcome(delivered: false, errorText: "TV 应答失败，请重试。")
         }
@@ -587,6 +701,9 @@ final class SendToTVHost: ObservableObject {
     /// 通道状态刷新（browser 状态回调与端点增删共用）。
     private func refreshChannelState() {
         isListening = !discovered.isEmpty
+        // 🔴 5：已发现 TV 列表发布给 SettingsView 配对选择（按 tvID 稳定排序，
+        // 不取 discovered.first——字典序不定会随机选 TV）。
+        discoveredTVs = discovered.values.sorted { $0.tvID < $1.tvID }
     }
 
     /// browser .failed → 清态 + 2s 后重启（防紧循环：scheduled 标志）。
