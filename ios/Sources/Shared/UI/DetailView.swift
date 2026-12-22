@@ -933,13 +933,17 @@ struct DetailView: View {
                 return "LAN 未送达，已写入播放列表「来自 iPhone」"
             }
             busyAction = nil
-            actionMessage = ok
-                ? (delivered
-                    ? "已发送到 TV"
-                    : (cancelled
-                        ? "已被更新发送取代（载荷已含本条目）"
-                        : "已写入播放列表「来自 iPhone」\(failureReason.map { "（\($0)）" } ?? "（发送失败。请确认手机和 TV 在同一局域网）")")
-                : "发送失败。请确认手机和 TV 在同一局域网，并重试。"
+            // 成功文案三态（delivered / cancelled / 兜底）——hoist 出嵌套三元：
+            // 三元分支里塞带闭包的字符串插值，深层嵌套处解析器括号失配。
+            let successMessage: String
+            if delivered {
+                successMessage = "已发送到 TV"
+            } else if cancelled {
+                successMessage = "已被更新发送取代（载荷已含本条目）"
+            } else {
+                successMessage = "已写入播放列表「来自 iPhone」\(failureReason.map { "（\($0)）" } ?? "（发送失败。请确认手机和 TV 在同一局域网）")"
+            }
+            actionMessage = ok ? successMessage : "发送失败。请确认手机和 TV 在同一局域网，并重试。"
             if ok {
                 // P-f：成功触觉反馈（iOS only）。
                 #if os(iOS)
