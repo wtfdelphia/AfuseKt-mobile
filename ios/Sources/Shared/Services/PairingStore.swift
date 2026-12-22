@@ -414,23 +414,23 @@ final class PairingStore: ObservableObject {
     }
 
     /// ChaChaPoly 封装载荷 body（🟠 可选 AEAD；key = 32B 共享密钥）：
-    /// wire = nonce(12B 随机) + tag(16B) + ciphertext（combined 布局）。
+    /// wire = combined 布局：nonce(12B 随机) + ciphertext + tag(16B)。
     /// 失败返回 nil → 调用方退回明文 body（TV 端 openBody 失败同样退回——
     /// 新旧互通）。nonisolated：纯函数免隔离诊断。
     nonisolated static func sealBody(_ body: Data, keyHex: String) -> Data? {
         guard let keyData = Self.dataFromHex(keyHex), keyData.count == 32 else { return nil }
-        var nonceData = Data(capacity: 12)
-        for _ in 0..<12 { nonceData.append(UInt8.random(in: 0...255)) }
-        guard let nonce = ChaChaPoly.Nonce(data: nonceData),
-              let sealed = try? ChaChaPoly.seal(body, using: SymmetricKey(data: keyData), nonce: nonce) else { return nil }
+        // nonce 省略 → ChaChaPoly 内部生成随机 12B nonce（combined 自带）。
+        guard let sealed = try? ChaChaPoly.seal(body, using: SymmetricKey(data: keyData)) else { return nil }
         return sealed.combined
     }
 
-    /// ChaChaPoly 开装载荷 body；失败（明文旧 body / 钥不符）返回 nil →
+    /// ChaChaPoly 开装载荷 body；失败（明文旧 body / 钥不符 / <28B）返回 nil →
     /// 调用方用原 body 继续（HMAC 验签兜底）。
     nonisolated static func openBody(_ wire: Data, keyHex: String) -> Data? {
         guard let keyData = Self.dataFromHex(keyHex), keyData.count == 32 else { return nil }
-        return try? ChaChaPoly.open(wire, using: SymmetricKey(data: keyData))
+        // combined 字节重建 SealedBox（<28B 抛错 → nil，即明文旧 body）。
+        guard let sealedBox = try? ChaChaPoly.SealedBox(combined: wire) else { return nil }
+        return try? ChaChaPoly.open(sealedBox, using: SymmetricKey(data: keyData))
     }
 
     // MARK: 内部
