@@ -787,6 +787,8 @@ struct AppSettingsSnapshot: Codable {
 enum HomeCarouselSource: String, CaseIterable, Identifiable, Codable {
     case mediaServer
     case tmdb
+    /// 本周热门（/trending/all/week；T1 接线 TmdbClient.trendingWeek）。
+    case tmdbWeek
     case localLibrary
 
     var id: String { rawValue }
@@ -795,6 +797,7 @@ enum HomeCarouselSource: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .mediaServer: return "媒体库"
         case .tmdb: return "TMDB"
+        case .tmdbWeek: return "TMDB 本周"
         case .localLibrary: return "本地库"
         }
     }

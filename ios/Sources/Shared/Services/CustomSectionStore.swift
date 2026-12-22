@@ -25,6 +25,23 @@ enum CustomSectionKind: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// 内置 TMDB 类型（4c-1 T3：编辑器「从内置分类添加」入口的数据源）。
+/// 名称对齐 TMDB zh-CN genre list——genreDiscover 按名解析 ID 后取
+/// /discover/movie 热度降序（名称未命中时原样传，API 容忍或错误降级）。
+enum BuiltInGenres {
+    /// 电影类型（/genre/movie/list）。
+    static let movie: [String] = [
+        "动作", "冒险", "动画", "喜剧", "犯罪", "纪录", "剧情", "家庭",
+        "奇幻", "历史", "恐怖", "音乐", "悬疑", "爱情", "科幻", "电视电影",
+        "惊悚", "战争", "西部",
+    ]
+    /// 剧集类型（/genre/tv/list）。
+    static let tv: [String] = [
+        "动作冒险", "动画", "喜剧", "犯罪", "纪录", "剧情", "家庭", "儿童",
+        "悬疑", "新闻", "真人秀", "科幻奇幻", "肥皂剧", "脱口秀", "战争政治",
+    ]
+}
+
 /// 自定义栏目定义（App Group JSON 持久化，数组顺序即展示顺序）。
 struct CustomSection: Codable, Identifiable, Equatable {
     var id: UUID = UUID()

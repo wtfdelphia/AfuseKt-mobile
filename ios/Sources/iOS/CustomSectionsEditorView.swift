@@ -19,6 +19,8 @@ struct CustomSectionsEditorView: View {
     @State private var message: String?
     @State private var showImporter = false
     @State private var showExporter = false
+    /// 4c-1 T3：「从内置分类添加」弹层。
+    @State private var showBuiltInGenre = false
 
     var body: some View {
         List {
@@ -70,6 +72,18 @@ struct CustomSectionsEditorView: View {
                 Text("自定义栏目")
             } footer: {
                 Text("栏目按列表顺序展示；发送到 TV 后 TV 首页按栏目渲染（栏目数据由手机预取下发，TV 端不二次取数）。")
+            }
+
+            Section {
+                Button {
+                    showBuiltInGenre = true
+                } label: {
+                    Label("从内置分类添加", systemImage: "square.grid.2x2")
+                }
+            } header: {
+                Text("内置分类")
+            } footer: {
+                Text("从 TMDB 内置电影 / 剧集类型快速添加栏目（按类型热度发现）。")
             }
 
             Section("传输") {
@@ -139,6 +153,9 @@ struct CustomSectionsEditorView: View {
         }
         .sheet(item: $editing) { section in
             CustomSectionFormView(existing: section)
+        }
+        .sheet(isPresented: $showBuiltInGenre) {
+            BuiltInGenrePickerView()
         }
         .fileExporter(isPresented: $showExporter,
                       document: CustomSectionsJSONDocument(data: store.exportJSON() ?? Data()),
@@ -308,5 +325,53 @@ struct CustomSectionsJSONDocument: FileDocument {
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         FileWrapper(regularFileWithContents: data)
+    }
+}
+
+// MARK: - 内置分类选择（4c-1 T3）
+
+/// 「从内置分类添加」：TMDB 内置电影 / 剧集类型两组，点选即生成 tmdbGenre
+/// 栏目（param = 类型名，genreDiscover 按名解析 ID + 热度降序）。
+private struct BuiltInGenrePickerView: View {
+    @ObservedObject private var store = CustomSectionStore.shared
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationView {
+            List {
+                Section("电影类型") {
+                    ForEach(BuiltInGenres.movie, id: \.self) { genre in
+                        genreButton(genre)
+                    }
+                }
+                Section("剧集类型") {
+                    ForEach(BuiltInGenres.tv, id: \.self) { genre in
+                        genreButton(genre)
+                    }
+                }
+            }
+            .navigationTitle("从内置分类添加")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func genreButton(_ genre: String) -> some View {
+        Button {
+            store.add(CustomSection(title: genre, kind: .tmdbGenre, param: genre))
+            dismiss()
+        } label: {
+            HStack {
+                Text(genre)
+                Spacer()
+                Image(systemName: "plus.circle")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(.plain)
     }
 }

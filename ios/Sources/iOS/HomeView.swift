@@ -26,6 +26,9 @@ struct HomeView: View {
     @ObservedObject private var localLibrary = LocalLibraryService.shared
     /// G15 自定义栏目（App Group；iOS 端编辑，条目在 reload 时预取）。
     @ObservedObject private var customStore = CustomSectionStore.shared
+    /// 4c-1 T2：首页栏目显隐 + 排序（App Group；配置页 HomeSectionConfigView）。
+    @ObservedObject private var homeSections = HomeSectionStore.shared
+    @State private var showSectionConfig = false
 
     @State private var carouselItems: [EmbyItem] = []
     @State private var resumeItems: [EmbyItem] = []
@@ -118,30 +121,11 @@ struct HomeView: View {
                             if settings.homeMode != .mediaLibrary, !carouselItems.isEmpty {
                                 carousel(client: client)
                             }
-                            if !continueItems.isEmpty {
-                                // G8 首栏目标题隐藏：继续观看是首行（存在时）。
-                                HorizontalPosterRow(title: "继续观看",
-                                                    items: continueItems,
-                                                    client: client,
-                                                    showsTitle: !settings.carouselHideFirstRowTitle) { item in
-                                    DetailView(item: item)
-                                }
-                            }
-                            if !recentItems.isEmpty {
-                                HorizontalPosterRow(title: "最近添加",
-                                                    items: recentItems,
-                                                    client: client,
-                                                    // 继续观看为空时本行才是首行。
-                                                    showsTitle: continueItems.isEmpty
-                                                        ? !settings.carouselHideFirstRowTitle
-                                                        : true) { item in
-                                    DetailView(item: item)
-                                }
-                            }
                         }
-                        customSectionsHome
-                        contentSourceSection
-                        traktCalendarSection
+                        // 4c-1 T2：下方栏目按 HomeSectionStore 顺序 + 显隐渲染。
+                        ForEach(homeSections.orderedVisibleSections) { section in
+                            homeSectionContent(key: section.key, client: client)
+                        }
                     }
                 }
                 .padding(.vertical, 16)
@@ -155,6 +139,18 @@ struct HomeView: View {
                     tmdbNavTarget = matched
                 }
             }
+            .toolbar {
+                ToolbarItem(placement: .automatic) {
+                    Button {
+                        showSectionConfig = true
+                    } label: {
+                        Label("首页栏目配置", systemImage: "slider.horizontal.3")
+                    }
+                }
+            }
+            .sheet(isPresented: $showSectionConfig) {
+                HomeSectionConfigView()
+            }
         }
     }
 
@@ -163,7 +159,7 @@ struct HomeView: View {
     /// 是否走 TMDB 轮播：开关 + 数据源 + key 三者齐备。
     private var usesTmdbHome: Bool {
         settings.useTmdbHome
-            && settings.homeCarouselSource == .tmdb
+            && (settings.homeCarouselSource == .tmdb || settings.homeCarouselSource == .tmdbWeek)
             && !settings.tmdbApiKey.isEmpty
     }
 
@@ -267,7 +263,12 @@ struct HomeView: View {
 
         // TMDB 轮播（Phase C C4）：失败不阻塞整页。
         if usesTmdbHome {
-            tmdbItems = (try? await TmdbClient(settings: settings).trending()) ?? []
+            let tmdb = TmdbClient(settings: settings)
+            if settings.homeCarouselSource == .tmdbWeek {
+                tmdbItems = (try? await tmdb.trendingWeek()) ?? []
+            } else {
+                tmdbItems = (try? await tmdb.trending()) ?? []
+            }
         }
         // Trakt 追剧日历（Phase C C5）：登录 + 开关才拉取；失败静默。
         if settings.traktCalendarEnabled, !settings.traktAccessToken.isEmpty {
@@ -417,6 +418,44 @@ struct HomeView: View {
                     }
                 }
             }
+        }
+    }
+
+    // MARK: 首页栏目分派（4c-1 T2）
+
+    /// 按 HomeSectionStore 的 key 渲染单个首页栏目（client 为空时继续观看 /
+    /// 最近添加不渲染；其余分节自管空态）。
+    @ViewBuilder
+    private func homeSectionContent(key: String, client: EmbyClient?) -> some View {
+        switch key {
+        case "continueWatching":
+            if let client, !continueItems.isEmpty {
+                HorizontalPosterRow(title: "继续观看",
+                                    items: continueItems,
+                                    client: client,
+                                    showsTitle: !settings.carouselHideFirstRowTitle) { item in
+                    DetailView(item: item)
+                }
+            }
+        case "recentlyAdded":
+            if let client, !recentItems.isEmpty {
+                HorizontalPosterRow(title: "最近添加",
+                                    items: recentItems,
+                                    client: client,
+                                    showsTitle: continueItems.isEmpty
+                                        ? !settings.carouselHideFirstRowTitle
+                                        : true) { item in
+                    DetailView(item: item)
+                }
+            }
+        case "customSections":
+            customSectionsHome
+        case "contentSource":
+            contentSourceSection
+        case "traktCalendar":
+            traktCalendarSection
+        default:
+            EmptyView()
         }
     }
 
